@@ -447,3 +447,16 @@ class TestRunArtifactSaving:
         if artifacts_dir.exists():
             assert list(artifacts_dir.iterdir()) == []
         assert "Artifacts:" not in result.output
+
+    def test_session_footer_prints_resume_command(self, fs):
+        """The session footer should surface the id and a copy-pasteable
+        resume command (so users don't have to reconstruct it)."""
+        result = self._invoke_with_sse([_sse_event([{"text": "hi"}])])
+        assert result.exit_code == 0, result.output
+        # Labelled id line — relied on by the integration/e2e `Session:` regex.
+        assert "Session: test-session-id" in result.output
+        # Runnable resume command with the id baked in.
+        assert (
+            'Resume with: agents-cli run "<message>" --session-id test-session-id'
+            in result.output
+        )

@@ -420,11 +420,15 @@ def _dispatch_query(
 
 
 def _print_session_id(session_id: str | None) -> None:
-    """Print session ID footer with resume hint."""
+    """Print session ID footer with a copy-pasteable resume command."""
     if not session_id:
         return
     click.echo()
-    click.secho(f"Session: {session_id} (resume with --session-id)", dim=True)
+    click.secho(f"Session: {session_id}", dim=True)
+    click.secho(
+        f'  Resume with: agents-cli run "<message>" --session-id {session_id}',
+        dim=True,
+    )
 
 
 def _print_artifacts(paths: list[str]) -> None:
