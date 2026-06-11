@@ -80,7 +80,7 @@ def run_command(
     *,
     stream_output: bool = True,
     env: dict | None = None,
-    capture: bool = False,
+    capture: bool = True,
 ) -> subprocess.CompletedProcess:
     """Helper function to run commands using the unified runner."""
     console.print(f"\n[bold blue]{message}...[/]")
