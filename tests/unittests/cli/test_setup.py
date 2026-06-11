@@ -247,17 +247,16 @@ class TestSetupCallsNpxSkills:
     @patch("google.agents.cli._runner.subprocess.Popen")
     @patch("google.agents.cli._runner.subprocess.run")
     def test_setup_shows_error_on_failure(self, mock_run, mock_popen):
-        """Error output is shown when npx skills fails."""
+        """A non-zero npx skills exit aborts setup with a clear error."""
         mock_run.return_value = MagicMock(
             returncode=0, stdout="Installed agents-cli\n", stderr=""
         )
         mock_proc = _mock_npx_skills_popen(stdout_text="", returncode=1)
-        mock_proc.stderr.read.return_value = "npm ERR! something went wrong"
         mock_popen.return_value = mock_proc
         runner = CliRunner()
         result = runner.invoke(main, ["setup", "--skip-auth"])
         assert result.exit_code != 0
-        assert "something went wrong" in result.output
+        assert "npx skills failed" in result.output
 
     @patch("google.agents.cli._runner.subprocess.Popen")
     @patch("google.agents.cli._runner.subprocess.run")
