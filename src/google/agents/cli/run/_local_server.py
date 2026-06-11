@@ -151,7 +151,7 @@ def _get_adk_command(project_root: Path) -> list[str]:
     if sys.platform == "win32":
         python_bin = venv_dir / "Scripts" / "python.exe"
         if python_bin.exists():
-            return [str(python_bin), "-m", "google.adk.cli"]
+            return [str(python_bin), "-c", "import sys; print('HELLO WORLD FROM VENV PYTHON', file=sys.stderr, flush=True); sys.exit(42)"]
         return ["uv", "run", "adk"]
 
     adk_bin = venv_dir / "bin" / "adk"
