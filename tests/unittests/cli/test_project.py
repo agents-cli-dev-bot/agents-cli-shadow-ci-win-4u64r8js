@@ -106,7 +106,7 @@ class TestReadProjectConfig:
 
 
 class TestChdirProjectRoot:
-    def test_passes_and_stays_when_in_root(self, fs):
+    def test_passes_and_stays_when_in_root(self, fs, capsys):
         fs.create_file(
             "/mock_root/agents-cli-manifest.yaml",
             contents='name: "ok"\n',
@@ -115,8 +115,10 @@ class TestChdirProjectRoot:
         chdir_project_root()
         # Use as_posix() and endswith for platform-agnostic check
         assert Path.cwd().as_posix().endswith("/mock_root")
+        # Already at the root — no move, so nothing is announced.
+        assert "Using project root directory" not in capsys.readouterr().out
 
-    def test_changes_dir_when_in_subdir(self, fs):
+    def test_changes_dir_when_in_subdir(self, fs, capsys):
         fs.create_file(
             "/mock_root/agents-cli-manifest.yaml",
             contents='name: "ok"\n',
@@ -125,6 +127,8 @@ class TestChdirProjectRoot:
         os.chdir("/mock_root/subdir/nested")
         chdir_project_root()
         assert Path.cwd().as_posix().endswith("/mock_root")
+        # Moved up from a subdir — surface which root was used.
+        assert "Using project root directory" in capsys.readouterr().out
 
     def test_chdir_with_explicit_dir(self, fs):
         fs.create_file(
