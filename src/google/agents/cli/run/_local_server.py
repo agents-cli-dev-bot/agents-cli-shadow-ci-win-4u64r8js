@@ -197,6 +197,11 @@ def _start_server(
 
     log_file = open(log_path, "a", encoding="utf-8")
     try:
+        log_file.write(f"=== Starting server at {datetime.now(UTC).isoformat()} ===\n")
+        log_file.write(f"Command: {cmd}\n")
+        log_file.write(f"CWD: {project_root}\n")
+        log_file.flush()
+
         proc = popen_resolved(
             cmd,
             cwd=str(project_root),
