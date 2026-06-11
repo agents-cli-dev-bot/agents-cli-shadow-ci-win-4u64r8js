@@ -94,13 +94,17 @@ def _build_psc_interface_config(
     return config
 
 
-def _load_deploy_config(deployment_target: str | None) -> ProjectConfig:
+def _load_deploy_config(
+    deployment_target: str | None,
+) -> tuple[ProjectConfig, bool]:
     """Resolve project config for a deploy.
 
     When --deployment-target is given, deploy can run without a manifest. A
     project root (when present) is chdir'd into because deploy builds from cwd
-    (--source ., relative terraform dirs). Running without a manifest warns so
-    the fallback defaults aren't a surprise.
+    (--source ., relative terraform dirs).
+
+    Returns the config and whether a manifest was found; the caller warns about
+    the fallback defaults (including the resolved service name) when it wasn't.
     """
     project_root = find_project_root()
     if project_root is None and deployment_target is None:
@@ -119,18 +123,29 @@ def _load_deploy_config(deployment_target: str | None) -> ProjectConfig:
         cfg.deployment_target = deployment_target
     require_deployment_target(cfg)
 
-    if project_root is None:
-        # No manifest: surface the defaults in play and the cwd we're building from.
-        logging.warning(
-            "No agents-cli-manifest.yaml found — deploying with defaults "
-            "(name='%s', agent_directory='%s') from %s. "
-            "Pass --project/--region/--service-account to override, or run from "
-            "a scaffolded project.",
-            resolve_service_name(cfg),
-            cfg.agent_directory,
-            os.getcwd(),
+    return cfg, project_root is not None
+
+
+def _resolve_deploy_service_name(
+    cfg: ProjectConfig, service_name_override: str | None
+) -> str:
+    """Resolve the deployed service name, rejecting --service-name for GKE.
+
+    GKE resource names (cluster, namespace, deployment, service, Artifact
+    Registry repo) are owned by Terraform's var.project_name, which the CLI does
+    not set at deploy time. An override would only rename the kubectl-side
+    references, leaving them pointing at resources Terraform never created — so
+    for GKE the override is rejected and the name stays pinned to the project.
+    """
+    if service_name_override and cfg.deployment_target == "gke":
+        raise click.ClickException(
+            "--service-name is not supported for GKE deployments.\n"
+            "  GKE resource names are derived from the project name via "
+            "Terraform (var.project_name) and cannot be overridden at deploy "
+            "time.\n"
+            "  Use Cloud Run or Agent Runtime to customize the service name."
         )
-    return cfg
+    return resolve_service_name(cfg, service_name_override)
 
 
 @click.command("deploy")
@@ -165,6 +180,15 @@ def _load_deploy_config(deployment_target: str | None) -> ProjectConfig:
 @click.option("--port", default=None, type=int, help="Container port (Cloud Run).")
 @click.option("--memory", default="4Gi", help="Memory limit (Cloud Run). Default: 4Gi.")
 @click.option("--service-account", default=None, help="Service account email.")
+@click.option(
+    "--service-name",
+    "service_name_override",
+    default=None,
+    help="Override the deployed service name (Cloud Run service or Agent Runtime "
+    "display name); defaults to the project name. Not supported for GKE. If you "
+    "override it, consider updating your Terraform and CI (if present) — they "
+    "derive resource names from the project name.",
+)
 @click.option(
     "--image",
     default=None,
@@ -251,6 +275,7 @@ def cmd_deploy(
     port,
     memory,
     service_account,
+    service_name_override,
     image,
     cluster_name,
     dry_run,
@@ -289,16 +314,32 @@ def cmd_deploy(
     Use --status to check on a --no-wait deployment:
       agents-cli deploy --status
     """
-    cfg = _load_deploy_config(deployment_target)
+    cfg, has_manifest = _load_deploy_config(deployment_target)
 
     region = region or cfg.region
+    service_name = _resolve_deploy_service_name(cfg, service_name_override)
+
+    if not has_manifest:
+        # No manifest: surface the defaults in play — including the resolved
+        # service name — and the cwd we're building from.
+        logging.warning(
+            "No agents-cli-manifest.yaml found — deploying with defaults:\n"
+            "    • service name:    %s\n"
+            "    • agent directory: %s\n"
+            "    • building from:   %s\n"
+            "  Pass --service-name to set the service name, run from a scaffolded "
+            "project, or see `agents-cli deploy --help` for all flags.",
+            service_name,
+            cfg.agent_directory,
+            os.getcwd(),
+        )
 
     project_explicitly_passed = bool(project)
     # Resolve project once upfront — all deployment targets need it
     project = resolve_gcp_project(project, required=True)
 
     if status:
-        _check_deploy_status(cfg, project, region)
+        _check_deploy_status(cfg, project, region, service_name)
         return
 
     if list_deployments:
@@ -359,6 +400,7 @@ def cmd_deploy(
             cfg=cfg,
             project=project,
             location=region,
+            display_name=service_name,
             set_env_vars=update_env_vars,
             set_secrets=secrets,
             service_account=service_account,
@@ -372,7 +414,6 @@ def cmd_deploy(
             "gcloud",
             "Install the Google Cloud SDK: https://cloud.google.com/sdk/docs/install",
         )
-        service_name = resolve_service_name(cfg)
 
         args = ["gcloud", "run", "deploy", service_name]
         if project:
@@ -486,13 +527,13 @@ def cmd_deploy(
         if no_wait:
             raise click.ClickException("--no-wait is not supported for GKE deployments.")
         _deploy_gke(
-            cfg=cfg,
             project=project,
             region=region,
             image=image,
             cluster_name=cluster_name,
             update_env_vars=update_env_vars,
             dry_run=dry_run,
+            service_name=service_name,
         )
 
     else:
@@ -512,7 +553,12 @@ def _enable_cloud_run_apis(project: str | None) -> None:
         run([*enable_base, api], capture=True, print_cmd=False, check=False)
 
 
-def _check_deploy_status(cfg: ProjectConfig, project: str, region: str) -> None:
+def _check_deploy_status(
+    cfg: ProjectConfig,
+    project: str,
+    region: str,
+    service_name: str,
+) -> None:
     """Check the status of a pending --no-wait deployment."""
     if cfg.deployment_target == "agent_runtime":
         check_agent_runtime_operation(
@@ -521,20 +567,23 @@ def _check_deploy_status(cfg: ProjectConfig, project: str, region: str) -> None:
             location=region,
         )
     elif cfg.deployment_target == "cloud_run":
-        _check_cloud_run_status(cfg, project, region)
+        _check_cloud_run_status(project, region, service_name)
     elif cfg.deployment_target == "gke":
         raise click.ClickException("--status is not supported for GKE deployments.")
     else:
         raise click.ClickException(f"Unknown deployment target: {cfg.deployment_target}")
 
 
-def _check_cloud_run_status(cfg: ProjectConfig, project: str | None, region: str) -> None:
+def _check_cloud_run_status(
+    project: str | None,
+    region: str,
+    service_name: str,
+) -> None:
     """Check the status of the Cloud Run service."""
     _tools.require_tool(
         "gcloud",
         "Install the Google Cloud SDK: https://cloud.google.com/sdk/docs/install",
     )
-    service_name = resolve_service_name(cfg)
     args = [
         "gcloud",
         "run",
@@ -579,7 +628,16 @@ def _check_cloud_run_status(cfg: ProjectConfig, project: str | None, region: str
             click.echo(f"   Reason: {reason}")
 
 
-def _deploy_gke(*, cfg, project, region, image, cluster_name, update_env_vars, dry_run):
+def _deploy_gke(
+    *,
+    project,
+    region,
+    image,
+    cluster_name,
+    update_env_vars,
+    dry_run,
+    service_name,
+):
     """GKE deployment: single linear flow with conditional steps.
 
     When ``image`` is provided (CI/CD mode), skips terraform and docker build.
@@ -610,7 +668,6 @@ def _deploy_gke(*, cfg, project, region, image, cluster_name, update_env_vars, d
     _tools.require_tool(
         "kubectl", "Install kubectl: https://kubernetes.io/docs/tasks/tools/"
     )
-    service_name = resolve_service_name(cfg)
     cluster_name = cluster_name or service_name
 
     if not image:

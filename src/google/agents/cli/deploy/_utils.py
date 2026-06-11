@@ -23,9 +23,13 @@ if TYPE_CHECKING:
     from google.agents.cli._project import ProjectConfig
 
 
-def resolve_service_name(cfg: ProjectConfig) -> str:
-    """Deployed service name, falling back to a generic name without a manifest."""
-    return cfg.project_name or "agent"
+def resolve_service_name(cfg: ProjectConfig, override: str | None) -> str:
+    """Deployed service name.
+
+    Precedence: the explicit ``override`` (``--service-name`` flag) wins, then the
+    project name, then a generic fallback when deploying without a manifest.
+    """
+    return override or cfg.project_name or "agent"
 
 
 def parse_key_value_pairs(kv_string: str | None) -> dict[str, str]:
