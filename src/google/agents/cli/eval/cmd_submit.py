@@ -32,7 +32,7 @@ from google.agents.cli.eval.eval_utils import (
 
 def _get_eval_client(project: str | None, region: str | None) -> vertexai.Client:
     """Resolves GCP project and region, then initializes the Vertex AI Client."""
-    resolved_project = project or _project.resolve_gcp_project()
+    resolved_project = _project.resolve_gcp_project(project, required=True)
     return vertexai.Client(project=resolved_project, location=resolve_eval_region(region))
 
 

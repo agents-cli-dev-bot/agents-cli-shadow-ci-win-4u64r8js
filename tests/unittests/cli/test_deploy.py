@@ -15,6 +15,7 @@
 """Tests for agents deploy command."""
 
 import json
+import os
 import subprocess
 from unittest.mock import MagicMock, patch
 
@@ -60,16 +61,17 @@ def setup_project_root(fs):
 
 
 @pytest.fixture(autouse=True)
-def _mock_resolve_project():
+def _mock_resolve_project(monkeypatch):
     """All deploy tests get a resolved project by default.
 
-    Tests that exercise project resolution directly should mock ``run``
-    to return appropriate gcloud output instead of relying on this
-    fixture.  The fixture is an ``autouse`` convenience so that the
+    Tests that exercise project resolution directly should mock
+    ``_get_adc_project`` to return "" or another stub instead of relying on
+    the default value. The fixture is an ``autouse`` convenience so that the
     majority of tests don't need to care about project resolution.
     """
+    monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
     with patch(
-        "google.agents.cli.deploy.cmd_deploy.resolve_gcp_project",
+        "google.agents.cli.auth._get_adc_project",
         return_value="test-project",
     ):
         yield
@@ -1297,10 +1299,7 @@ class TestDeployImageFlag:
         mock_result = MagicMock(returncode=0, stdout="10.0.0.1")
 
         with (
-            patch(
-                "google.agents.cli.deploy.cmd_deploy.resolve_gcp_project",
-                return_value="resolved-proj",
-            ),
+            patch.dict(os.environ, {"GOOGLE_CLOUD_PROJECT": "resolved-proj"}),
             patch(
                 "google.agents.cli.deploy.cmd_deploy.run",
                 return_value=mock_result,
@@ -1331,8 +1330,8 @@ class TestDeployImageFlag:
         )
         with (
             patch(
-                "google.agents.cli.deploy.cmd_deploy.resolve_gcp_project",
-                return_value=None,
+                "google.agents.cli.auth._get_adc_project",
+                return_value="",
             ),
             patch(
                 "google.agents.cli.deploy.cmd_deploy.read_project_config",

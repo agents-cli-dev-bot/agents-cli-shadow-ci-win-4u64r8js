@@ -34,6 +34,16 @@ from google.agents.cli.main import main
 
 
 @pytest.fixture(autouse=True)
+def stub_gcp_project(monkeypatch):
+    monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
+    with mock.patch(
+        "google.agents.cli.auth._get_adc_project",
+        return_value="test-project",
+    ):
+        yield
+
+
+@pytest.fixture(autouse=True)
 def mock_fs_setup(fs):
     fs.create_file(
         "/mock_project/pyproject.toml",

@@ -27,6 +27,8 @@ from click.core import ParameterSource
 from rich.console import Console
 from rich.prompt import IntPrompt, Prompt
 
+from google.agents.cli._project import resolve_gcp_project
+
 from ..utils import remote_template, template
 from ..utils.command import run_gcloud_command
 from ..utils.datastores import DATASTORE_TYPES, DATASTORES
@@ -932,15 +934,10 @@ def create(
         # For Go/Java/TypeScript templates, try to get project ID from gcloud config even when skipping checks
         # This is needed because their .env requires a valid project ID for local development
         try:
-            result = run_gcloud_command(
-                ["config", "get-value", "project"],
-                capture_output=True,
-                check=False,
-            )
-            project_id = result.stdout.strip()
+            project_id = resolve_gcp_project()
             if project_id:
                 creds_info = {"project": project_id}
-                logging.debug(f"Got project ID from gcloud config: {project_id}")
+                logging.debug(f"Using project ID from env / gcloud config: {project_id}")
         except Exception as e:
             logging.debug(f"Could not get project ID from gcloud: {e}")
 

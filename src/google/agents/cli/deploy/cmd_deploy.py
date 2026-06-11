@@ -295,13 +295,7 @@ def cmd_deploy(
 
     project_explicitly_passed = bool(project)
     # Resolve project once upfront — all deployment targets need it
-    project = project or resolve_gcp_project()
-    if not project:
-        raise click.ClickException(
-            "Could not determine GCP project.\n"
-            "  Pass --project <PROJECT_ID> or set a default:\n"
-            "    gcloud config set project <PROJECT_ID>"
-        )
+    project = resolve_gcp_project(project, required=True)
 
     if status:
         _check_deploy_status(cfg, project, region)

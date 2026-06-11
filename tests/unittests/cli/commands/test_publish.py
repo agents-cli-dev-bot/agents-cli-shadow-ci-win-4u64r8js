@@ -23,7 +23,6 @@ import requests
 from click.testing import CliRunner
 
 from google.agents.cli.publish.cmd_publish import (
-    get_current_project_id,
     get_discovery_engine_endpoint,
     get_gemini_enterprise_console_url,
     get_project_number,
@@ -342,39 +341,6 @@ class TestPublishGeminiEnterpriseCommand:
 
         assert result.exit_code == 1
         assert "Invalid Agent Runtime ID format" in result.output
-
-
-class TestGetCurrentProjectId:
-    """Tests for get_current_project_id function."""
-
-    @patch("google.agents.cli.publish.cmd_publish.get_adc_credentials")
-    def test_get_current_project_id_success(self, mock_get_adc: MagicMock) -> None:
-        """Test getting current project ID from auth defaults."""
-        mock_credentials = MagicMock()
-        mock_get_adc.return_value = (mock_credentials, "my-project-id")
-
-        result = get_current_project_id()
-
-        assert result == "my-project-id"
-
-    @patch("google.agents.cli.publish.cmd_publish.get_adc_credentials")
-    def test_get_current_project_id_none(self, mock_get_adc: MagicMock) -> None:
-        """Test when auth defaults return None for project."""
-        mock_credentials = MagicMock()
-        mock_get_adc.return_value = (mock_credentials, None)
-
-        result = get_current_project_id()
-
-        assert result is None
-
-    @patch("google.agents.cli.publish.cmd_publish.get_adc_credentials")
-    def test_get_current_project_id_error(self, mock_get_adc: MagicMock) -> None:
-        """Test when auth defaults fail."""
-        mock_get_adc.side_effect = Exception("Auth error")
-
-        result = get_current_project_id()
-
-        assert result is None
 
 
 class TestGetProjectNumber:
@@ -888,7 +854,7 @@ class TestRegisterA2AAgent:
 class TestPromptForGeminiEnterpriseComponents:
     """Tests for prompt_for_gemini_enterprise_components function."""
 
-    @patch("google.agents.cli.publish.cmd_publish.get_current_project_id")
+    @patch("google.agents.cli.publish.cmd_publish.resolve_gcp_project")
     @patch("google.agents.cli.publish.cmd_publish.get_project_number")
     @patch("google.agents.cli.publish.cmd_publish.list_gemini_enterprise_apps")
     @patch("google.agents.cli.publish.cmd_publish.click.confirm")
@@ -899,10 +865,10 @@ class TestPromptForGeminiEnterpriseComponents:
         mock_confirm: MagicMock,
         mock_list_apps: MagicMock,
         mock_get_project_number: MagicMock,
-        mock_get_current_project_id: MagicMock,
+        mock_resolve_project: MagicMock,
     ) -> None:
         """Test selecting an existing app."""
-        mock_get_current_project_id.return_value = "current-project"
+        mock_resolve_project.return_value = "current-project"
         mock_confirm.side_effect = [
             True,
             True,

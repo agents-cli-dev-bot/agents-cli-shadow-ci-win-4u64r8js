@@ -62,7 +62,7 @@ def mock_genai(fs):
 
 
 @pytest.fixture(autouse=True)
-def stub_gcp_project(fs):
+def stub_gcp_project(monkeypatch):
     """Stub GCP project resolution so grade tests don't depend on the environment.
 
     Server-side metrics make `grade` resolve a GCP project via
@@ -71,8 +71,9 @@ def stub_gcp_project(fs):
     project env var, so resolution would otherwise fail. Tests that exercise
     resolution directly override this with their own patch.
     """
+    monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
     with mock.patch(
-        "google.agents.cli._project.resolve_gcp_project",
+        "google.agents.cli.auth._get_adc_project",
         return_value="test-project",
     ):
         yield
@@ -398,13 +399,9 @@ class TestEvalCommand:
         mock_client_cls_local.assert_called_once_with(project=None, location=None)
 
     @mock.patch("vertexai.Client")
-    @mock.patch(
-        "google.agents.cli._project.resolve_gcp_project",
-        return_value=None,
-    )
+    @mock.patch.dict(os.environ, {}, clear=True)
     def test_local_metric_grades_without_any_project(
         self,
-        mock_resolve_project,
         mock_client_cls,
         mock_genai,
         mock_metrics,
@@ -439,18 +436,12 @@ class TestEvalCommand:
         )
         # No project is resolvable, yet grading runs to completion project-free.
         assert result.exit_code == 0
-        mock_resolve_project.assert_not_called()
         mock_client_cls.assert_called_once_with(project=None, location=None)
         mock_genai.evals.evaluate.assert_called_once()
 
     @mock.patch("vertexai.Client")
-    @mock.patch(
-        "google.agents.cli._project.resolve_gcp_project",
-        return_value="my-proj",
-    )
-    def test_predefined_metric_still_resolves_gcp(
-        self, mock_resolve_project, mock_client_cls, mock_genai, fs
-    ):
+    @mock.patch.dict(os.environ, {"GOOGLE_CLOUD_PROJECT": "my-proj"})
+    def test_predefined_metric_still_resolves_gcp(self, mock_client_cls, mock_genai, fs):
         fs.create_file("/fake/dataset/dataset1.json", contents='{"eval_cases": [{}]}')
         mock_client_cls.return_value = mock_genai
 
@@ -471,17 +462,12 @@ class TestEvalCommand:
         )
         assert result.exit_code == 0
         # Predefined metric: resolves the project; region defaults to global.
-        mock_resolve_project.assert_called_once()
         mock_client_cls.assert_called_once_with(project="my-proj", location="global")
 
     @mock.patch("vertexai.Client")
-    @mock.patch(
-        "google.agents.cli._project.resolve_gcp_project",
-        return_value="resolved-proj",
-    )
+    @mock.patch.dict(os.environ, {"GOOGLE_CLOUD_PROJECT": "test-project"})
     def test_grade_project_flag_overrides_resolver(
         self,
-        mock_resolve_project,
         mock_client_cls,
         mock_genai,
         fs,
@@ -513,13 +499,9 @@ class TestEvalCommand:
         )
 
     @mock.patch("vertexai.Client")
-    @mock.patch(
-        "google.agents.cli._project.resolve_gcp_project",
-        return_value="my-proj",
-    )
+    @mock.patch.dict(os.environ, {"GOOGLE_CLOUD_PROJECT": "my-proj"})
     def test_grade_region_flag_overrides_resolver(
         self,
-        mock_resolve_project,
         mock_client_cls,
         mock_genai,
         fs,
@@ -547,11 +529,8 @@ class TestEvalCommand:
         assert result.exit_code == 0
         mock_client_cls.assert_called_once_with(project="my-proj", location="us-central1")
 
-    @mock.patch(
-        "google.agents.cli._project.resolve_gcp_project",
-        return_value=None,
-    )
-    def test_grade_no_project_fails_clearly(self, mock_resolve_project, mock_genai, fs):
+    @mock.patch("google.agents.cli.auth._get_adc_project", return_value="")
+    def test_grade_no_project_fails_clearly(self, mock_get_adc, mock_genai, fs):
         fs.create_file("/fake/dataset/dataset1.json", contents='{"eval_cases": [{}]}')
 
         runner = CliRunner()

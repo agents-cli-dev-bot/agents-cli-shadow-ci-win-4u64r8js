@@ -22,24 +22,18 @@ from unittest.mock import MagicMock, patch
 import pytest
 import vertexai
 from click.testing import CliRunner
-from pyfakefs.fake_filesystem_unittest import Patcher
 
 from google.agents.cli.main import main
 
 
-@pytest.fixture
-def fs():
-    """Override pyfakefs's `fs` fixture with dynamic patching disabled.
-
-    Dynamic patching hot-reloads modules that touch the filesystem mid-test,
-    which silently rebinds module-level attributes and breaks `mock.patch`
-    targets set up by enclosing fixtures. Disabling it keeps mocks stable
-    for the duration of the test.
-    """
-    patcher = Patcher(use_dynamic_patch=False)
-    patcher.setUp()
-    yield patcher.fs
-    patcher.tearDown()
+@pytest.fixture(autouse=True)
+def stub_gcp_project(monkeypatch):
+    monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
+    with patch(
+        "google.agents.cli.auth._get_adc_project",
+        return_value="test-project",
+    ):
+        yield
 
 
 @pytest.fixture(autouse=True)
@@ -322,10 +316,8 @@ class TestAnalyzeCommand:
         assert "Percentage" in result.output
         assert "Description" in result.output
 
-    @patch("google.agents.cli.eval.cmd_analyze.resolve_gcp_project")
-    def test_analyze_missing_project(self, mock_resolve_project, fs):
-        mock_resolve_project.return_value = None
-
+    @patch("google.agents.cli.auth._get_adc_project", return_value="")
+    def test_analyze_missing_project(self, mock_get_adc, fs):
         fs.create_file("/tmp/analyze_missing/result.json", contents="{}")
         fs.create_file(
             "/tmp/analyze_missing/pyproject.toml",
@@ -352,8 +344,10 @@ class TestAnalyzeCommand:
         assert result.exit_code != 0
         assert "Could not determine GCP project" in result.output
 
-    @patch("vertexai._genai.client.Client")
-    @patch("vertexai._genai._evals_visualization._get_loss_analysis_html", create=True)
+    @patch("google.agents.cli.eval.cmd_analyze.vertexai.Client")
+    @patch(
+        "google.agents.cli.eval.cmd_analyze._evals_visualization._get_loss_analysis_html"
+    )
     def test_analyze_subcommand_with_output_html(
         self, mock_get_html, mock_client_cls, fs
     ):

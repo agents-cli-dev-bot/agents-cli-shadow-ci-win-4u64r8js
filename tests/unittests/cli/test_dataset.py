@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 import json
-import os
 from importlib import resources
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -28,20 +27,15 @@ from click.testing import CliRunner
 from google.agents.cli._project import ProjectConfig
 from google.agents.cli.main import main
 
-_global_project_patcher = patch(
-    "google.agents.cli._project.resolve_gcp_project",
-    return_value="test-project",
-)
-_global_project_patcher.start()
-
 
 @pytest.fixture(autouse=True)
-def mock_default_project():
+def stub_gcp_project(monkeypatch):
+    monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
     with patch(
-        "google.agents.cli.eval.cmd_dataset.resolve_gcp_project",
+        "google.agents.cli.auth._get_adc_project",
         return_value="test-project",
-    ) as m:
-        yield m
+    ):
+        yield
 
 
 @pytest.fixture(autouse=True)
@@ -324,28 +318,6 @@ class TestSynthesizeCommand:
         assert "Traces saved to:" in result.output
 
 
-class TestProjectResolution:
-    @patch.dict(os.environ, {"GOOGLE_CLOUD_PROJECT": ""})
-    @patch("google.agents.cli.eval.cmd_dataset.resolve_gcp_project", return_value=None)
-    @patch("google.agents.cli.eval.cmd_dataset.require_agent_directory")
-    @patch(
-        "google.agents.cli.eval.cmd_dataset.read_project_config",
-        return_value=ProjectConfig(agent_directory="app"),
-    )
-    @patch(
-        "google.agents.cli._runner.subprocess.run",
-        return_value=MagicMock(returncode=0),
-    )
-    def test_synthesize_no_project_fails_clearly(
-        self, mock_run, mock_cfg, mock_req, mock_resolve_project
-    ):
-        runner = CliRunner()
-        result = runner.invoke(main, ["eval", "dataset", "synthesize"])
-        assert result.exit_code != 0
-        assert "Could not determine GCP project" in result.output
-        assert "GOOGLE_CLOUD_PROJECT" in result.output
-
-
 class TestRegionResolution:
     @patch("google.agents.cli.eval.cmd_dataset.require_agent_directory")
     @patch(
@@ -386,62 +358,3 @@ class TestRegionResolution:
         assert result.exit_code == 0
         script_env = _get_script_env(mock_run)
         assert script_env["GOOGLE_CLOUD_LOCATION"] == "us-west1"
-
-
-class TestProjectOverride:
-    @patch("google.agents.cli.eval.cmd_dataset.require_agent_directory")
-    @patch(
-        "google.agents.cli.eval.cmd_dataset.read_project_config",
-        return_value=ProjectConfig(agent_directory="app", region="us-east1"),
-    )
-    @patch(
-        "google.agents.cli._runner.subprocess.run",
-        return_value=MagicMock(returncode=0),
-    )
-    def test_synthesize_project_flag_overrides_resolver(
-        self, mock_run, mock_cfg, mock_req
-    ):
-        """--project overrides resolve_gcp_project()."""
-        runner = CliRunner()
-        result = runner.invoke(
-            main,
-            [
-                "eval",
-                "dataset",
-                "synthesize",
-                "--project",
-                "override-proj",
-            ],
-        )
-        assert result.exit_code == 0
-        script_env = _get_script_env(mock_run)
-        assert script_env["GOOGLE_CLOUD_PROJECT"] == "override-proj"
-
-    @patch("google.agents.cli.eval.cmd_dataset.resolve_gcp_project", return_value=None)
-    @patch("google.agents.cli.eval.cmd_dataset.require_agent_directory")
-    @patch(
-        "google.agents.cli.eval.cmd_dataset.read_project_config",
-        return_value=ProjectConfig(agent_directory="app", region="us-east1"),
-    )
-    @patch(
-        "google.agents.cli._runner.subprocess.run",
-        return_value=MagicMock(returncode=0),
-    )
-    def test_synthesize_project_flag_works_when_resolver_returns_none(
-        self, mock_run, mock_cfg, mock_req, mock_resolve_project
-    ):
-        """--project works even when no project can be auto-resolved."""
-        runner = CliRunner()
-        result = runner.invoke(
-            main,
-            [
-                "eval",
-                "dataset",
-                "synthesize",
-                "--project",
-                "override-proj",
-            ],
-        )
-        assert result.exit_code == 0
-        script_env = _get_script_env(mock_run)
-        assert script_env["GOOGLE_CLOUD_PROJECT"] == "override-proj"

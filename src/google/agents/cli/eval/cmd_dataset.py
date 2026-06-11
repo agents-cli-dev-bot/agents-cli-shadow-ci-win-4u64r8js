@@ -175,14 +175,7 @@ def cmd_synthesize(
     require_agent_directory(cfg)
     agent_path = str((project_root / cfg.agent_directory).resolve())
 
-    resolved_project = project or resolve_gcp_project()
-    if not resolved_project:
-        raise click.ClickException(
-            "Could not determine GCP project. Set one with:\n"
-            " * pass --project <PROJECT_ID>\n"
-            " * export GOOGLE_CLOUD_PROJECT=<PROJECT_ID>\n"
-            " * gcloud config set project <PROJECT_ID>"
-        )
+    resolved_project = resolve_gcp_project(project, required=True)
     resolved_region = resolve_eval_region(region)
 
     config: dict[str, Any] = {"count": count}

@@ -28,9 +28,10 @@ from packaging import version
 from rich.console import Console
 from rich.table import Table
 
+from google.agents.cli._project import resolve_gcp_project
 from google.agents.cli._runner import run_resolved
 from google.agents.cli._tools import ToolNotFoundError
-from google.agents.cli.auth import get_access_token, get_adc_credentials, get_id_token
+from google.agents.cli.auth import get_access_token, get_id_token
 from google.agents.cli.scaffold.utils.command import run_gcloud_command
 from google.agents.cli.scaffold.utils.gcp import (
     get_user_agent,
@@ -535,19 +536,6 @@ def prompt_for_agent_runtime_id(default_from_metadata: str | None) -> str:
             )
 
 
-def get_current_project_id() -> str | None:
-    """Get current GCP project ID from auth defaults.
-
-    Returns:
-        Project ID string, or None if not configured
-    """
-    try:
-        _, project_id = get_adc_credentials()
-        return project_id
-    except Exception:
-        return None
-
-
 def get_project_number(project_id: str) -> str | None:
     """Get project number from project ID.
 
@@ -658,13 +646,12 @@ def prompt_for_gemini_enterprise_components(
     console.print("[blue]" + "=" * 70 + "[/]")
 
     # Get current project ID from auth defaults
-    current_project_id = get_current_project_id()
+    current_project_id = resolve_gcp_project()
     project_id = None
     project_number = None
 
     if current_project_id:
         console.print(f"\n✓ Current project: {current_project_id}")
-        console.print("  (from your authentication defaults)")
         use_current = click.confirm(
             "\nUse this project for Gemini Enterprise?", default=True
         )
@@ -1166,7 +1153,7 @@ def register_agent(
 
 def _list_gemini_enterprise_apps(project_id: str | None) -> None:
     """List Gemini Enterprise apps across all locations for the given project."""
-    resolved_project_id = project_id or get_current_project_id()
+    resolved_project_id = resolve_gcp_project(project_id)
     if not resolved_project_id:
         raise click.ClickException(
             "Could not determine GCP project.\n"
@@ -1255,6 +1242,7 @@ def _list_gemini_enterprise_apps(project_id: str | None) -> None:
 )
 @click.option(
     "--project-id",
+    "--project",
     envvar="GOOGLE_CLOUD_PROJECT",
     callback=_strip_callback,
     help="GCP project ID (extracted from agent-runtime-id if not provided).",
@@ -1523,7 +1511,7 @@ def register_gemini_enterprise(
 
             # Show console URL
             # Need to get project ID for the console URL
-            console_project_id = project_id or get_current_project_id()
+            console_project_id = resolve_gcp_project(project_id)
             if console_project_id:
                 console_url = get_gemini_enterprise_console_url(
                     resolved_gemini_enterprise_app_id, console_project_id
@@ -1618,7 +1606,7 @@ def register_gemini_enterprise(
             )
 
             # Show console URL
-            console_project_id = project_id or get_current_project_id()
+            console_project_id = resolve_gcp_project(project_id)
             if console_project_id:
                 console_url = get_gemini_enterprise_console_url(
                     resolved_gemini_enterprise_app_id, console_project_id
