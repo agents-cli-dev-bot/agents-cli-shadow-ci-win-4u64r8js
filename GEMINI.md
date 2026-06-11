@@ -352,6 +352,8 @@ _TEST_AGENT_COMBINATION="agentic_rag,agent_runtime,--datastore,agent_platform_se
   ```
 - **Keep test files aligned with source.** Tests for `src/.../publish/cmd_publish.py` belong in `tests/.../test_publish.py`, not scattered across unrelated directories.
 - **Don't over-test.** Prefer a few focused tests on the public function over many small test classes for each private helper. Redundant tests add maintenance burden without improving coverage.
+- **Prefer the `@patch` decorator over `with patch(...)`.** It avoids extra indentation and reads cleaner; avoid mixing both styles within one file.
+- **Construct real data objects, don't mock them.** For dataclasses and simple value objects (eval datasets, results, metrics), build a real instance with test data so the actual validation/serialization paths run.
 
 ---
 
@@ -435,6 +437,11 @@ from google.agents.cli._output import emit, ExitCode
 - **Python 3.11 compatibility.** The project requires `>=3.11`. Avoid 3.12+ APIs.
 - **CLI flag naming.** Follow gcloud conventions. Use `--yes` / `--auto-approve` (via the `@require_confirmation()` decorator in `_trust.py`) for non-interactive mode. Use `--force` only for overwrite/destructive semantics, not as a synonym for auto-approve.
 - **Config key placement.** New project-level configuration parameters go under the `create_params:` key in `agents-cli-manifest.yaml`, not at the top level of the manifest layout.
+- **Link TODOs to a bug.** Every `# TODO` should include a link, generally a Buganizer issue (go/todo-style). Example: `# TODO: b/123456 - Blocked by Google Shoe rollout`.
+- **Keep function signatures honest.** Make arguments callers always pass required (not optional-with-default), and drop parameters nothing uses.
+- **Prefer context managers over manual cleanup.** Use context managers (`tempfile.TemporaryDirectory`, `contextlib.ExitStack`) instead of manual cleanup in `finally` blocks.
+- **Cross-platform support.** agents-cli runs in both Linux and Windows environments. Make sure both are correctly handled, and use platform-independent libraries and language features (e.g. `pathlib.Path`) where possible.
+- **Write user-facing text from the user's view.** When rejecting input, list the *valid* options (in `--help` and the error), not just what failed.
 
 ---
 
