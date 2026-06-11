@@ -34,7 +34,16 @@ from google.agents.cli._project import (
     resolve_gcp_project,
 )
 from google.agents.cli._runner import popen_resolved, run, run_resolved
-from google.agents.cli.deploy._utils import parse_key_value_pairs, resolve_service_name
+from google.agents.cli.deploy._utils import (
+    DEFAULT_CONCURRENCY,
+    DEFAULT_CPU,
+    DEFAULT_MAX_INSTANCES,
+    DEFAULT_MEMORY,
+    DEFAULT_MIN_INSTANCES,
+    DEFAULT_NUM_WORKERS,
+    parse_key_value_pairs,
+    resolve_service_name,
+)
 from google.agents.cli.deploy.agent_runtime import (
     check_agent_runtime_operation,
     deploy_agent_runtime,
@@ -178,7 +187,44 @@ def _resolve_deploy_service_name(
     help="Enable Identity-Aware Proxy (Cloud Run).",
 )
 @click.option("--port", default=None, type=int, help="Container port (Cloud Run).")
-@click.option("--memory", default="4Gi", help="Memory limit (Cloud Run). Default: 4Gi.")
+@click.option(
+    "--memory",
+    default=None,
+    help=f"Memory limit (Agent Runtime, Cloud Run). Default: {DEFAULT_MEMORY}.",
+)
+# --cpu is a string (not int): CPU values may be fractional/suffixed.
+@click.option(
+    "--cpu",
+    default=None,
+    help=f"CPU limit (Agent Runtime, Cloud Run). Default: {DEFAULT_CPU}.",
+)
+@click.option(
+    "--min-instances",
+    default=None,
+    type=int,
+    help="Minimum number of instances (Agent Runtime, Cloud Run). "
+    f"Default: {DEFAULT_MIN_INSTANCES}.",
+)
+@click.option(
+    "--max-instances",
+    default=None,
+    type=int,
+    help="Maximum number of instances (Agent Runtime, Cloud Run). "
+    f"Default: {DEFAULT_MAX_INSTANCES}.",
+)
+@click.option(
+    "--concurrency",
+    default=None,
+    type=int,
+    help="Concurrent requests per container (Agent Runtime, Cloud Run). "
+    f"Default: {DEFAULT_CONCURRENCY}.",
+)
+@click.option(
+    "--num-workers",
+    default=None,
+    type=int,
+    help="Worker processes per container (Agent Runtime). Default: 1.",
+)
 @click.option("--service-account", default=None, help="Service account email.")
 @click.option(
     "--service-name",
@@ -274,6 +320,11 @@ def cmd_deploy(
     iap,
     port,
     memory,
+    cpu,
+    min_instances,
+    max_instances,
+    concurrency,
+    num_workers,
     service_account,
     service_name_override,
     image,
@@ -384,9 +435,57 @@ def cmd_deploy(
             "CSI driver."
         )
 
+    # --num-workers is Agent-Runtime-only: the Cloud Run container runs uvicorn
+    # single-process and GKE is sized via Terraform/HPA.
+    if num_workers is not None and cfg.deployment_target != "agent_runtime":
+        raise click.ClickException(
+            "--num-workers is only supported for Agent Runtime deployments "
+            f"(current target: {cfg.deployment_target})."
+        )
+
+    # CPU / memory / instance / concurrency sizing works on Agent Runtime and
+    # Cloud Run, but on GKE these are configured via Terraform and the
+    # HorizontalPodAutoscaler — reject them rather than silently ignoring.
+    if cfg.deployment_target == "gke":
+        gke_unsupported = {
+            "--cpu": cpu,
+            "--memory": memory,
+            "--min-instances": min_instances,
+            "--max-instances": max_instances,
+            "--concurrency": concurrency,
+        }
+        misused = [flag for flag, value in gke_unsupported.items() if value is not None]
+        if misused:
+            raise click.ClickException(
+                f"{', '.join(misused)} {'is' if len(misused) == 1 else 'are'} not "
+                "supported for GKE deployments — configure sizing via Terraform and "
+                "the HorizontalPodAutoscaler under deployment/terraform/."
+            )
+
+    # Resolve the shared machine-shape defaults once, after the guards above have
+    # inspected which flags were explicitly set. Agent Runtime and Cloud Run then
+    # deploy with the same shape from a single place (DEFAULT_* in _utils.py is the
+    # only source of the values).
+    cpu = cpu if cpu is not None else DEFAULT_CPU
+    memory = memory if memory is not None else DEFAULT_MEMORY
+    min_instances = min_instances if min_instances is not None else DEFAULT_MIN_INSTANCES
+    max_instances = max_instances if max_instances is not None else DEFAULT_MAX_INSTANCES
+    concurrency = concurrency if concurrency is not None else DEFAULT_CONCURRENCY
+    num_workers = num_workers if num_workers is not None else DEFAULT_NUM_WORKERS
+
     if cfg.deployment_target == "agent_runtime":
+        runtime_shape = {
+            "cpu": cpu,
+            "memory": memory,
+            "min_instances": min_instances,
+            "max_instances": max_instances,
+            "container_concurrency": concurrency,
+            "num_workers": num_workers,
+        }
         if dry_run:
             msg = f"  Would deploy to Agent Runtime: project={project}, region={region}"
+            for key, value in runtime_shape.items():
+                msg += f"\n  {key}: {value}"
             if psc_interface_config:
                 msg += f"\n  PSC network attachment: {psc_interface_config['network_attachment']}"
                 for dc in psc_interface_config.get("dns_peering_configs", []):
@@ -407,6 +506,12 @@ def cmd_deploy(
             agent_identity=agent_identity,
             no_wait=no_wait,
             psc_interface_config=psc_interface_config,
+            cpu=cpu,
+            memory=memory,
+            min_instances=min_instances,
+            max_instances=max_instances,
+            container_concurrency=concurrency,
+            num_workers=num_workers,
         )
 
     elif cfg.deployment_target == "cloud_run":
@@ -424,7 +529,13 @@ def cmd_deploy(
             args.extend(["--image", image])
         else:
             args.extend(["--source", "."])
+        # The resolved shape (above) matches Agent Runtime instead of gcloud's
+        # platform defaults (concurrency 80, scale-to-zero).
         args.extend(["--memory", memory])
+        args.extend(["--cpu", cpu])
+        args.extend(["--min-instances", str(min_instances)])
+        args.extend(["--max-instances", str(max_instances)])
+        args.extend(["--concurrency", str(concurrency)])
         args.append("--no-allow-unauthenticated")
         args.append("--no-cpu-throttling")
         if port:

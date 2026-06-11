@@ -447,6 +447,168 @@ class TestDeployCommand:
             call_kwargs = mock_deploy.call_args[1]
             assert call_kwargs["cfg"] is cfg
 
+    @patch("google.agents.cli.deploy.cmd_deploy.read_project_config")
+    @patch("google.agents.cli.deploy.cmd_deploy.deploy_agent_runtime")
+    def test_deploy_agent_runtime_forwards_machine_shape(self, mock_deploy, mock_read):
+        """Machine-shape flags are forwarded to deploy_agent_runtime()."""
+        cfg = ProjectConfig(
+            deployment_target="agent_runtime",
+            agent_directory="app",
+            project_name="test-agent",
+        )
+        mock_read.return_value = cfg
+        runner = CliRunner()
+        result = runner.invoke(
+            main,
+            [
+                "deploy",
+                "--no-confirm-project",
+                "--cpu",
+                "8",
+                "--memory",
+                "16Gi",
+                "--min-instances",
+                "2",
+                "--max-instances",
+                "20",
+                "--concurrency",
+                "4",
+                "--num-workers",
+                "2",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        call_kwargs = mock_deploy.call_args[1]
+        assert call_kwargs["cpu"] == "8"
+        assert call_kwargs["memory"] == "16Gi"
+        assert call_kwargs["min_instances"] == 2
+        assert call_kwargs["max_instances"] == 20
+        assert call_kwargs["container_concurrency"] == 4
+        assert call_kwargs["num_workers"] == 2
+
+    def test_deploy_machine_shape_defaults_applied(self):
+        """Unset shape flags are resolved to the shared defaults and forwarded."""
+        cfg = ProjectConfig(
+            deployment_target="agent_runtime",
+            agent_directory="app",
+            project_name="test-agent",
+        )
+        with (
+            patch(
+                "google.agents.cli.deploy.cmd_deploy.deploy_agent_runtime"
+            ) as mock_deploy,
+            patch(
+                "google.agents.cli.deploy.cmd_deploy.read_project_config",
+                return_value=cfg,
+            ),
+        ):
+            runner = CliRunner()
+            runner.invoke(main, ["deploy", "--no-confirm-project"])
+            call_kwargs = mock_deploy.call_args[1]
+            assert call_kwargs["cpu"] == "1"
+            assert call_kwargs["memory"] == "4Gi"
+            assert call_kwargs["min_instances"] == 1
+            assert call_kwargs["max_instances"] == 10
+            assert call_kwargs["container_concurrency"] == 8
+            assert call_kwargs["num_workers"] == 1
+
+    def _run_cloud_run_deploy(self, cfg, extra_args):
+        """Invoke a Cloud Run deploy and return the gcloud arg list passed to Popen."""
+        mock_result = MagicMock(returncode=0)
+        mock_result.stderr.read.return_value = ""
+        with (
+            patch(
+                "google.agents.cli.deploy.cmd_deploy.subprocess.Popen",
+                return_value=mock_result,
+            ) as mock_popen,
+            patch(
+                "google.agents.cli.deploy.cmd_deploy.subprocess.run",
+                side_effect=subprocess.CalledProcessError(1, "gcloud"),
+            ),
+            patch(
+                "google.agents.cli.deploy.cmd_deploy.read_project_config",
+                return_value=cfg,
+            ),
+        ):
+            runner = CliRunner()
+            runner.invoke(main, ["deploy", "--no-confirm-project", *extra_args])
+            return mock_popen.call_args[0][0]
+
+    def test_deploy_cloud_run_forwards_machine_shape(self):
+        """Sizing flags are forwarded to gcloud run deploy on Cloud Run."""
+        cfg = ProjectConfig(deployment_target="cloud_run", project_name="test-agent")
+        args = self._run_cloud_run_deploy(
+            cfg,
+            [
+                "--cpu",
+                "8",
+                "--memory",
+                "16Gi",
+                "--min-instances",
+                "2",
+                "--max-instances",
+                "20",
+                "--concurrency",
+                "4",
+            ],
+        )
+        assert args[args.index("--cpu") + 1] == "8"
+        assert args[args.index("--memory") + 1] == "16Gi"
+        assert args[args.index("--min-instances") + 1] == "2"
+        assert args[args.index("--max-instances") + 1] == "20"
+        assert args[args.index("--concurrency") + 1] == "4"
+
+    def test_deploy_cloud_run_applies_shared_defaults(self):
+        """With no sizing flags, Cloud Run gets the shared defaults (matching Agent Runtime)."""
+        cfg = ProjectConfig(deployment_target="cloud_run", project_name="test-agent")
+        args = self._run_cloud_run_deploy(cfg, [])
+        assert args[args.index("--cpu") + 1] == "1"
+        assert args[args.index("--memory") + 1] == "4Gi"
+        assert args[args.index("--min-instances") + 1] == "1"
+        assert args[args.index("--max-instances") + 1] == "10"
+        assert args[args.index("--concurrency") + 1] == "8"
+
+    def test_deploy_cloud_run_min_instances_zero_forwarded(self):
+        """--min-instances 0 (falsy) is forwarded, not dropped for the default."""
+        cfg = ProjectConfig(deployment_target="cloud_run", project_name="test-agent")
+        args = self._run_cloud_run_deploy(cfg, ["--min-instances", "0"])
+        assert args[args.index("--min-instances") + 1] == "0"
+
+    def test_deploy_num_workers_rejected_on_cloud_run(self):
+        """--num-workers is Agent-Runtime-only."""
+        cfg = ProjectConfig(deployment_target="cloud_run", project_name="test-agent")
+        with patch(
+            "google.agents.cli.deploy.cmd_deploy.read_project_config",
+            return_value=cfg,
+        ):
+            runner = CliRunner()
+            result = runner.invoke(
+                main, ["deploy", "--no-confirm-project", "--num-workers", "2"]
+            )
+            assert result.exit_code != 0
+            assert "--num-workers" in result.output
+            assert "Agent Runtime" in result.output
+
+    def test_deploy_machine_shape_rejected_on_gke(self):
+        """Sizing flags are rejected on GKE (configured via Terraform/HPA)."""
+        cfg = ProjectConfig(deployment_target="gke", project_name="test-agent")
+        with patch(
+            "google.agents.cli.deploy.cmd_deploy.read_project_config",
+            return_value=cfg,
+        ):
+            runner = CliRunner()
+            result = runner.invoke(main, ["deploy", "--no-confirm-project", "--cpu", "8"])
+            assert result.exit_code != 0
+            assert "--cpu" in result.output
+            assert "GKE" in result.output
+
+            mem_result = runner.invoke(
+                main, ["deploy", "--no-confirm-project", "--memory", "8Gi"]
+            )
+            assert mem_result.exit_code != 0
+            assert "--memory" in mem_result.output
+            assert "GKE" in mem_result.output
+
     def test_deploy_cloud_run(self):
         """Cloud Run target dispatches to gcloud."""
         cfg = ProjectConfig(

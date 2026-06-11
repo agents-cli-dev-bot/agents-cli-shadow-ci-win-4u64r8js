@@ -22,6 +22,24 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from google.agents.cli._project import ProjectConfig
 
+# Shared machine-shape defaults for the imperative deploy paths: the deploy
+# command (Cloud Run) and deploy_agent_runtime() both pull from here. The Cloud
+# Run Terraform (service.tf) duplicates these values and must be kept in sync by
+# hand — Terraform can't import them.
+DEFAULT_CPU = "1"
+DEFAULT_MEMORY = "4Gi"
+DEFAULT_MIN_INSTANCES = 1
+DEFAULT_MAX_INSTANCES = 10
+# Max in-flight requests per container. Conservative on purpose: the worker is
+# I/O-bound (CPU isn't the limit), but peak memory grows with concurrency and is
+# agent-specific, so 8 keeps a RAG/large-context agent inside 4Gi. Lighter agents
+# can raise --concurrency (and --memory) after load testing.
+# https://docs.cloud.google.com/gemini-enterprise-agent-platform/scale/runtime/optimize-and-scale#underutilized-workers
+DEFAULT_CONCURRENCY = 8
+# One async worker per vCPU (DEFAULT_CPU); a single GIL-bound process saturates
+# one core, so worker count tracks CPU.
+DEFAULT_NUM_WORKERS = 1
+
 
 def resolve_service_name(cfg: ProjectConfig, override: str | None) -> str:
     """Deployed service name.
