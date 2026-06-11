@@ -255,7 +255,7 @@ def monitor_workflow(
                 run_id,
                 "--repo",
                 full_repo_path,
-                "--log-failed",
+                "--log",
             ],
             check=False,
         )
