@@ -212,7 +212,7 @@ def verify_auth(need_gcloud: bool = False):
         log_success("GCP auth status checks passed.")
 
 
-def verify_access(version: str):
+def verify_access(version: str, check_gcs: bool = False):
     log_step(">>> Verifying write access permissions...")
     user = os.environ.get("USER") or getpass.getuser()
     acl_tool = "/google/bin/releases/ganpati-acls/tools/aclcheck"
@@ -261,6 +261,27 @@ def verify_access(version: str):
         log_error(f"Failed to check GitHub permissions: {e}")
         sys.exit(1)
 
+    if check_gcs:
+        log_info("Checking GCS manifest bucket write access...")
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", suffix=".txt", encoding="utf-8"
+            ) as tmp:
+                tmp.write("access check")
+                tmp.flush()
+
+                gcs_dest = "gs://oss-exit-gate-prod-projects-bucket/agents-cli/testpypi/access_test.txt"
+                subprocess.run(
+                    ["gcloud", "storage", "cp", tmp.name, gcs_dest],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+            log_success("GCS write access check passed.")
+        except Exception as e:
+            log_error(f"Failed to write to GCS bucket: {e}")
+            sys.exit(1)
+
 
 # ── Workspace setup ──
 
@@ -283,6 +304,19 @@ def setup_workspace(prefix: str = "agents-cli-release-"):
 def release_all(internal_dir, external_dir, workspace, version, testpypi, *, dryrun):
     tag_name = f"v{version}"
     branch_name = f"release/v{version}"
+
+    log_step(f">>> Checking if internal release tag {tag_name} exists...")
+    check_tag = subprocess.run(
+        ["git", "show-ref", "--verify", "--quiet", f"refs/tags/{tag_name}"],
+        cwd=internal_dir,
+    )
+    if check_tag.returncode != 0:
+        log_error(
+            f"Internal release tag {tag_name} does not exist.\n"
+            "Please run the release action workflow first to create the release and tag:\n"
+            "  https://depot.code.corp.goog/agent-platform/agents-cli/actions/workflows/release.yml"
+        )
+        sys.exit(1)
 
     log_step(f">>> Checking out internal release tag {tag_name}...")
     run_cmd("git", "checkout", tag_name, cwd=internal_dir)
@@ -515,7 +549,7 @@ def main():
 
     verify_tools(need_twine=args.publish_all)
     verify_auth(need_gcloud=args.publish_all)
-    verify_access(version=args.version)
+    verify_access(version=args.version, check_gcs=args.publish_all)
     workspace, internal_dir, external_dir = setup_workspace()
 
     if args.publish_all:
