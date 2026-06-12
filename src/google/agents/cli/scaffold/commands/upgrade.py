@@ -184,7 +184,10 @@ def upgrade(
 
     if not success:
         console.print(
-            "[dim]This version may not be available. "
-            "Try upgrading from a more recent version.[/dim]"
+            f"[bold red]Error:[/bold red] Could not fetch google-agents-cli@{old_version} "
+            "(the version that scaffolded this project) to compute the upgrade diff."
+        )
+        console.print(
+            "[dim]Check your network/proxy and retry. Your project was not modified.[/dim]"
         )
         raise SystemExit(1)

@@ -47,23 +47,33 @@ console = Console()
 MAX_DIFF_DISPLAY_CHARS = 2000
 
 
-def run_create_command(
+def _is_fetchable_version(version: str) -> bool:
+    """True if ``version`` is worth attempting to fetch from PyPI.
+
+    Rejects the unknown-version sentinel and unparseable strings; whether the
+    release actually exists is confirmed only by the fetch in
+    ``_run_pinned_create`` (which falls back to vendored on failure).
+    """
+    from packaging import version as pkg_version
+
+    from .version import UNKNOWN_VERSION
+
+    if version == UNKNOWN_VERSION:
+        return False
+
+    try:
+        pkg_version.parse(version)
+    except Exception:
+        return False
+    return True
+
+
+def _run_vendored_create(
     args: list[str],
     output_dir: pathlib.Path,
     project_name: str,
-    version: str | None = None,
 ) -> bool:
-    """Run the vendored create command to generate a template.
-
-    Args:
-        args: CLI arguments for create command
-        output_dir: Directory to output the template
-        project_name: Name for the project
-        version: Optional ACLI version (ignored — always uses vendored code)
-
-    Returns:
-        True if successful, False otherwise
-    """
+    """Generate the snapshot in-process with the bundled create command."""
     from click import Context
 
     from ..commands.create import create
@@ -98,6 +108,103 @@ def run_create_command(
     except Exception as e:
         logging.error(f"Error running create command: {e}")
         return False
+
+
+def _run_pinned_create(
+    args: list[str],
+    output_dir: pathlib.Path,
+    project_name: str,
+    version: str,
+) -> bool:
+    """Generate the snapshot via ``uvx google-agents-cli@<version> scaffold create``."""
+    from google.agents.cli._runner import run_resolved
+
+    from .version import PACKAGE_NAME
+
+    cmd = [
+        "uvx",
+        f"{PACKAGE_NAME}@{version}",
+        "scaffold",
+        "create",
+        project_name,
+        "--output-dir",
+        str(output_dir),
+        "--auto-approve",
+        "--skip-deps",
+        "--skip-checks",
+        *args,
+    ]
+
+    logging.debug("Running pinned create via uvx: %s", cmd)
+
+    try:
+        result = run_resolved(cmd, capture_output=True, text=True)
+    except Exception as e:
+        logging.error("Could not run uvx to generate the %s template: %s", version, e)
+        return False
+
+    if result.returncode != 0:
+        logging.debug(
+            "uvx create for %s exited %s:\n%s", version, result.returncode, result.stderr
+        )
+        logging.error("Failed to generate the %s template via uvx.", version)
+        return False
+
+    expected_dir = output_dir / project_name
+    if not expected_dir.exists():
+        logging.error(
+            "uvx create for %s reported success but %s is missing.",
+            version,
+            expected_dir,
+        )
+        return False
+
+    return True
+
+
+def run_create_command(
+    args: list[str],
+    output_dir: pathlib.Path,
+    project_name: str,
+    version: str | None = None,
+) -> bool:
+    """Generate a template snapshot for the 3-way upgrade/enhance merge.
+
+    A real ``version`` that differs from the running CLI is re-created by that
+    exact prior release, so the snapshot matches what it shipped. Everything
+    else falls back to the bundled create command: no version, the current
+    version, an uninstalled dev build, an unparseable string, or a version uvx
+    fails to fetch (e.g. it doesn't exist on PyPI).
+
+    Returns True if the template was generated, False otherwise.
+    """
+    from .version import get_current_version
+
+    if not version or version == get_current_version():
+        return _run_vendored_create(args, output_dir, project_name)
+
+    if not _is_fetchable_version(version):
+        logging.warning(
+            "Cannot fetch agents-cli@%s to build the prior-version baseline; "
+            "falling back to the current templates. File deletions and updates "
+            "from intervening versions may not be detected — review the result.",
+            version,
+        )
+        return _run_vendored_create(args, output_dir, project_name)
+
+    if _run_pinned_create(args, output_dir, project_name, version):
+        return True
+
+    # Parsed fine but uvx couldn't build it (the release may not exist on PyPI,
+    # or uvx/network failed). Degrade to the bundled templates rather than
+    # failing the whole merge.
+    logging.warning(
+        "Could not build the agents-cli@%s baseline via uvx; falling back to "
+        "the current templates. File deletions and updates from intervening "
+        "versions may not be detected — review the result.",
+        version,
+    )
+    return _run_vendored_create(args, output_dir, project_name)
 
 
 def display_results(

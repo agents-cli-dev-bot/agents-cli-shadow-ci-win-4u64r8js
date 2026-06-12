@@ -26,6 +26,10 @@ from rich.console import Console
 console = Console()
 
 PACKAGE_NAME = "google-agents-cli"
+# The 0.0.0 sentinel used when a real version can't be determined — an
+# uninstalled/dev checkout (get_current_version) or an unreachable PyPI
+# (get_latest_version). Not a real release, so it can't be fetched from PyPI.
+UNKNOWN_VERSION = "0.0.0"
 _UPDATE_CHECK_INTERVAL = 12 * 60 * 60  # 12 hours in seconds
 _UPDATE_CHECK_STAMP = Path.home() / ".agents" / ".acli_update_check"
 
@@ -53,8 +57,8 @@ def get_current_version() -> str:
     try:
         return version(PACKAGE_NAME)
     except PackageNotFoundError:
-        # For development environments where package isn't installed
-        return "0.0.0"  # Default if version can't be determined
+        # Package isn't installed (editable / dev checkout).
+        return UNKNOWN_VERSION
 
 
 def get_latest_version() -> str:
@@ -63,9 +67,9 @@ def get_latest_version() -> str:
         response = requests.get(f"https://pypi.org/pypi/{PACKAGE_NAME}/json", timeout=2)
         if response.status_code == 200:
             return response.json()["info"]["version"]
-        return "0.0.0"
+        return UNKNOWN_VERSION
     except Exception:
-        return "0.0.0"  # Default if PyPI can't be reached
+        return UNKNOWN_VERSION  # PyPI couldn't be reached
 
 
 def check_for_updates() -> tuple[bool, str, str]:
