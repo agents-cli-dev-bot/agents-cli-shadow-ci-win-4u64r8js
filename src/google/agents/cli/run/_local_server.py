@@ -23,6 +23,7 @@ import socket
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import NamedTuple
 
 import click
 
@@ -36,14 +37,27 @@ _MAX_PORT_ATTEMPTS = 10
 _DEFAULT_IDLE_TIMEOUT = 1800  # 30 minutes
 
 
+class ServerInfo(NamedTuple):
+    """A running local server's port, and whether *this* call started it.
+
+    ``started`` is ``True`` only when ``ensure_server`` launched a new
+    process; it is ``False`` when an already-running server was reused.
+    Callers use it to avoid tearing down a server someone else is keeping
+    alive (e.g. one started with ``--start-server``).
+    """
+
+    port: int
+    started: bool
+
+
 def ensure_server(
     project_root: Path,
     agent_dir: str,
     *,
     idle_timeout: int = _DEFAULT_IDLE_TIMEOUT,
     trace_to_cloud: bool = False,
-) -> int:
-    """Return the port of a running local server, starting one if needed.
+) -> ServerInfo:
+    """Return a running local server's port, starting one if needed.
 
     If an existing server has been idle longer than *idle_timeout* seconds
     (based on the ``last_activity`` timestamp in the PID file), it is
@@ -58,7 +72,8 @@ def ensure_server(
             Only takes effect when a new server is started.
 
     Returns:
-        The port number the server is listening on.
+        A :class:`ServerInfo` with the port and whether this call started
+        the server.
     """
     info = _read_pid_file(project_root)
 
@@ -78,7 +93,7 @@ def ensure_server(
                         err=True,
                     )
                 _update_activity(project_root)
-                return info["port"]
+                return ServerInfo(info["port"], started=False)
         else:
             # Stale PID file — clean up before starting fresh.
             _cleanup(project_root, info)
@@ -89,7 +104,7 @@ def ensure_server(
     _write_pid_file(project_root, pid=pid, port=port, trace_to_cloud=trace_to_cloud)
     click.secho(f"Local server started on port {port} (PID {pid})", dim=True)
     click.secho("  Stop with: agents-cli run --stop-server", dim=True)
-    return port
+    return ServerInfo(port, started=True)
 
 
 def stop_server(project_root: Path) -> bool:

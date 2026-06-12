@@ -20,10 +20,12 @@ import os
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import click
 import pytest
 from click.testing import CliRunner
 
 from google.agents.cli.main import main
+from google.agents.cli.run._local_server import ServerInfo
 from google.agents.cli.run.cmd_run import _is_agent_runtime_url
 
 
@@ -50,7 +52,7 @@ class TestRunCommand:
 
     def test_run_local_starts_server_and_queries(self):
         """Local run should ensure a server is up and query via ADK SSE."""
-        mock_ensure = MagicMock(return_value=18080)
+        mock_ensure = MagicMock(return_value=ServerInfo(18080, started=True))
         mock_query = MagicMock()
         with (
             patch(
@@ -70,7 +72,7 @@ class TestRunCommand:
 
     def test_run_local_stops_server_by_default(self):
         """Local run without --start-server should stop the server at the end."""
-        mock_ensure = MagicMock(return_value=18080)
+        mock_ensure = MagicMock(return_value=ServerInfo(18080, started=True))
         mock_query = MagicMock()
         mock_stop = MagicMock()
         with (
@@ -89,7 +91,7 @@ class TestRunCommand:
 
     def test_run_local_persists_server_with_start_server_flag(self):
         """Local run with --start-server should NOT stop the server at the end."""
-        mock_ensure = MagicMock(return_value=18080)
+        mock_ensure = MagicMock(return_value=ServerInfo(18080, started=True))
         mock_query = MagicMock()
         mock_stop = MagicMock()
         with (
@@ -106,11 +108,31 @@ class TestRunCommand:
             assert result.exit_code == 0
             mock_stop.assert_not_called()
 
+    def test_run_local_keeps_reused_server(self):
+        """A plain run that reuses an already-running server (e.g. one started
+        with --start-server) must NOT tear it down at the end."""
+        mock_ensure = MagicMock(return_value=ServerInfo(18080, started=False))
+        mock_query = MagicMock()
+        mock_stop = MagicMock()
+        with (
+            patch(
+                "google.agents.cli.run.cmd_run.read_project_config",
+                return_value=_mock_project_config(),
+            ),
+            patch("google.agents.cli.run.cmd_run.ensure_server", mock_ensure),
+            patch("google.agents.cli.run.cmd_run._query_adk_sse", mock_query),
+            patch("google.agents.cli.run.cmd_run.stop_server", mock_stop),
+        ):
+            runner = CliRunner()
+            result = runner.invoke(main, ["run", "Hello"])
+            assert result.exit_code == 0
+            mock_stop.assert_not_called()
+
     def test_run_local_stops_server_on_exception(self):
         """Local run should stop the server if a connection error occurs."""
         import requests
 
-        mock_ensure = MagicMock(return_value=18080)
+        mock_ensure = MagicMock(return_value=ServerInfo(18080, started=True))
         mock_query = MagicMock(side_effect=requests.ConnectionError("Connection refused"))
         mock_stop = MagicMock()
 
@@ -128,6 +150,70 @@ class TestRunCommand:
             # The exception is raised, so result.exit_code should be non-zero
             assert result.exit_code != 0
             mock_stop.assert_called_once()
+
+    def test_run_force_stops_reused_server_on_connection_error(self):
+        """A connection error means the (even reused) local server is wedged,
+        so it should be force-stopped to let a retry start fresh."""
+        import requests
+
+        mock_ensure = MagicMock(return_value=ServerInfo(18080, started=False))
+        mock_query = MagicMock(side_effect=requests.ConnectionError("Connection refused"))
+        mock_stop = MagicMock()
+        with (
+            patch(
+                "google.agents.cli.run.cmd_run.read_project_config",
+                return_value=_mock_project_config(),
+            ),
+            patch("google.agents.cli.run.cmd_run.ensure_server", mock_ensure),
+            patch("google.agents.cli.run.cmd_run._query_adk_sse", mock_query),
+            patch("google.agents.cli.run.cmd_run.stop_server", mock_stop),
+        ):
+            runner = CliRunner()
+            result = runner.invoke(main, ["run", "Hello agent"])
+            assert result.exit_code != 0
+            mock_stop.assert_called_once()
+
+    def test_run_keeps_reused_server_on_app_error(self):
+        """An app-level error (e.g. an HTTP 500 surfaced as a ClickException)
+        does NOT mean the server is wedged, so a reused server must be left
+        alive rather than torn down."""
+        mock_ensure = MagicMock(return_value=ServerInfo(18080, started=False))
+        mock_query = MagicMock(side_effect=click.ClickException("Failed to run agent"))
+        mock_stop = MagicMock()
+        with (
+            patch(
+                "google.agents.cli.run.cmd_run.read_project_config",
+                return_value=_mock_project_config(),
+            ),
+            patch("google.agents.cli.run.cmd_run.ensure_server", mock_ensure),
+            patch("google.agents.cli.run.cmd_run._query_adk_sse", mock_query),
+            patch("google.agents.cli.run.cmd_run.stop_server", mock_stop),
+        ):
+            runner = CliRunner()
+            result = runner.invoke(main, ["run", "Hello agent"])
+            assert result.exit_code != 0
+            mock_stop.assert_not_called()
+
+    def test_run_prints_project_root_once(self, fs):
+        """The project-root line must print exactly once — the teardown path
+        must not re-resolve (and re-print) the root after the response. Run
+        from a subdirectory so resolving the root actually emits the line."""
+        fs.create_dir("sub")
+        os.chdir("sub")
+        mock_ensure = MagicMock(return_value=ServerInfo(18080, started=True))
+        with (
+            patch(
+                "google.agents.cli.run.cmd_run.read_project_config",
+                return_value=_mock_project_config(),
+            ),
+            patch("google.agents.cli.run.cmd_run.ensure_server", mock_ensure),
+            patch("google.agents.cli.run.cmd_run._query_adk_sse", MagicMock()),
+            patch("google.agents.cli.run.cmd_run.stop_server", MagicMock()),
+        ):
+            runner = CliRunner()
+            result = runner.invoke(main, ["run", "Hello"])
+            assert result.exit_code == 0
+            assert result.output.count("Using project root directory") == 1
 
     def test_run_stop_server(self):
         """--stop-server should call stop_server and exit."""
@@ -295,7 +381,7 @@ class TestRunCommand:
 
     def test_run_trace_to_cloud_forwards_to_ensure_server(self):
         """--trace-to-cloud should be forwarded to ensure_server."""
-        mock_ensure = MagicMock(return_value=18080)
+        mock_ensure = MagicMock(return_value=ServerInfo(18080, started=True))
         mock_query = MagicMock()
         with (
             patch(
@@ -404,7 +490,10 @@ class TestRunArtifactSaving:
                 "google.agents.cli.run.cmd_run.read_project_config",
                 return_value=_mock_project_config(),
             ),
-            patch("google.agents.cli.run.cmd_run.ensure_server", return_value=18080),
+            patch(
+                "google.agents.cli.run.cmd_run.ensure_server",
+                return_value=ServerInfo(18080, started=True),
+            ),
             patch(
                 "google.agents.cli.run.cmd_run.requests.post",
                 _mock_run_sse(sse_lines),
