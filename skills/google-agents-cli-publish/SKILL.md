@@ -86,7 +86,7 @@ agents-cli publish gemini-enterprise \
 
 ### Via environment variables
 
-Every flag has an env var alternative:
+Most flags have an env var alternative (`--metadata-file`, `--interactive`, and `--list` do not):
 
 ```bash
 export AGENT_RUNTIME_ID="projects/123456/locations/us-east1/reasoningEngines/789"
@@ -126,6 +126,7 @@ agents-cli publish gemini-enterprise --interactive
 | `--authorization-id` | `GEMINI_AUTHORIZATION_ID` | OAuth authorization resource name |
 | `--metadata-file` | — | Path to deployment metadata (default: `deployment_metadata.json`) |
 | `--interactive` / `-i` | — | Enable interactive prompts |
+| `--list` | — | List Gemini Enterprise apps in the current project and exit |
 
 ---
 
