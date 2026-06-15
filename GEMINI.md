@@ -185,7 +185,7 @@ agents-cli update             # Force reinstall skills to all IDEs
 ## Building
 
 ```bash
-uv build --wheel
+uv build
 ```
 
 ---

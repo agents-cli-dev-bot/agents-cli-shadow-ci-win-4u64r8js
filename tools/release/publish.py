@@ -93,6 +93,10 @@ DOCS_SYNC_PATHS = [
     ".github/ISSUE_TEMPLATE/feature_request.yml",
 ]
 
+CODE_SYNC_PATHS = [
+    "src",
+]
+
 SKILLS_SYNC_PATHS = [
     "skills",
 ]
@@ -105,7 +109,9 @@ MANIFEST_SYNC_PATHS = [
     "gemini-extension.json",
 ]
 
-ALL_SYNC_PATHS = SKILLS_SYNC_PATHS + MANIFEST_SYNC_PATHS + DOCS_SYNC_PATHS
+ALL_SYNC_PATHS = (
+    SKILLS_SYNC_PATHS + MANIFEST_SYNC_PATHS + CODE_SYNC_PATHS + DOCS_SYNC_PATHS
+)
 
 
 def _sync_path(src_root: Path, dst_root: Path, rel_path: str):
@@ -357,7 +363,7 @@ def release_all(internal_dir, external_dir, workspace, version, testpypi, *, dry
 
     run_cmd("git", "tag", "-a", "-f", "-m", tag_msg, tag_name, cwd=external_dir)
 
-    log_step(f">>> Fetching wheel artifact for {tag_name}...")
+    log_step(f">>> Fetching release artifacts for {tag_name}...")
     wheel_dir = workspace / "wheel"
     wheel_dir.mkdir(parents=True, exist_ok=True)
     try:
@@ -372,7 +378,7 @@ def release_all(internal_dir, external_dir, workspace, version, testpypi, *, dry
         )
     except subprocess.CalledProcessError:
         log_error(
-            f"Failed to download release wheel for {tag_name}. Ensure Release workflow completed successfully."
+            f"Failed to download release artifacts for {tag_name}. Ensure Release workflow completed successfully."
         )
         sys.exit(1)
 
@@ -382,15 +388,22 @@ def release_all(internal_dir, external_dir, workspace, version, testpypi, *, dry
         sys.exit(1)
     wheel_file = wheel_files[0]
 
+    sdist_files = list(wheel_dir.glob("*.tar.gz"))
+    if not sdist_files:
+        log_error("No .tar.gz (sdist) file discovered in download archive.")
+        sys.exit(1)
+    sdist_file = sdist_files[0]
+
     if dryrun:
         log_success(
             f">>> Full release v{version} staged successfully. Re-run with --confirm after reviewing."
         )
         log_info(f"External Git path: {external_dir}")
         log_info(f"Wheel path: {wheel_file}")
+        log_info(f"Sdist path: {sdist_file}")
         return
 
-    log_step(">>> Pushing wheel via OSS Exit Gate...")
+    log_step(">>> Pushing packages via OSS Exit Gate...")
     ar_repo = "https://us-python.pkg.dev/oss-exit-gate-prod/agents-cli--pypi"
     manifest_dest = "gs://oss-exit-gate-prod-projects-bucket/agents-cli/pypi/manifests"
     if testpypi:
@@ -409,6 +422,7 @@ def release_all(internal_dir, external_dir, workspace, version, testpypi, *, dry
         "--repository-url",
         ar_repo,
         str(wheel_file),
+        str(sdist_file),
     )
 
     log_info("Uploading Gate Manifest...")
@@ -445,6 +459,7 @@ def release_all(internal_dir, external_dir, workspace, version, testpypi, *, dry
         "create",
         tag_name,
         str(wheel_file),
+        str(sdist_file),
         "--title",
         f"Release v{version}",
         "--notes-from-tag",

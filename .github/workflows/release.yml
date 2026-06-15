@@ -149,8 +149,8 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
 
-      - name: Build wheel
-        run: uv build --wheel
+      - name: Build packages
+        run: uv build
 
       - name: Create tag and release in source repo
         env:
@@ -168,8 +168,7 @@ jobs:
             -f ref="refs/tags/${TAG}" \
             -f sha="${COMMIT_SHA}"
 
-          # Create release with wheel attached
-          WHEEL_PATH=$(ls dist/*.whl)
-          gh release create "${TAG}" "${WHEEL_PATH}" \
+          # Create release with packages attached
+          gh release create "${TAG}" dist/* \
             --title "${TAG}" \
             --generate-notes
