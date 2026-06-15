@@ -161,7 +161,7 @@ Agent Runtime deployments may encounter "Session not found" errors with `google-
 | "Session not found" after registration | SDK version issue — upgrade `google-cloud-aiplatform` (see SDK Compatibility above), redeploy, then re-register |
 | `--registration-type is required` | Non-interactive mode needs `--registration-type` when no `deployment_metadata.json` exists |
 | "Gemini Enterprise App ID is required" | Provide `--gemini-enterprise-app-id` or set the `ID` / `GEMINI_ENTERPRISE_APP_ID` env var |
-| "Agent already registered" | The command automatically updates the existing registration — this is not an error |
+| Re-publishing the same agent | Registration is idempotent — re-running updates the existing registration in place instead of creating a duplicate |
 | HTTP 403 on registration | Check that your account has Discovery Engine Editor permissions on the Gemini Enterprise project |
 | "Could not fetch agent card" | Verify the agent is running and the URL is correct; for Cloud Run, ensure `gcloud auth login` is done |
 
