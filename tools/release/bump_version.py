@@ -188,6 +188,7 @@ def update_release_notes(new_version: str) -> bool:
 
     today = date.today().isoformat()
     new_section = f"## [{new_version}] - {today}\n"
+    new_section += "\n### TODO_FOR_RELEASE: Update and clean release notes\n\n"
 
     if commits:
         for c in commits:
