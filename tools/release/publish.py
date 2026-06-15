@@ -93,6 +93,10 @@ DOCS_SYNC_PATHS = [
     ".github/ISSUE_TEMPLATE/feature_request.yml",
 ]
 
+CODE_SYNC_PATHS = [
+    "src",
+]
+
 SKILLS_SYNC_PATHS = [
     "skills",
 ]
@@ -105,7 +109,9 @@ MANIFEST_SYNC_PATHS = [
     "gemini-extension.json",
 ]
 
-ALL_SYNC_PATHS = SKILLS_SYNC_PATHS + MANIFEST_SYNC_PATHS + DOCS_SYNC_PATHS
+ALL_SYNC_PATHS = (
+    SKILLS_SYNC_PATHS + MANIFEST_SYNC_PATHS + CODE_SYNC_PATHS + DOCS_SYNC_PATHS
+)
 
 
 def _sync_path(src_root: Path, dst_root: Path, rel_path: str):
@@ -212,7 +218,7 @@ def verify_auth(need_gcloud: bool = False):
         log_success("GCP auth status checks passed.")
 
 
-def verify_access(version: str):
+def verify_access(version: str, check_gcs: bool = False):
     log_step(">>> Verifying write access permissions...")
     user = os.environ.get("USER") or getpass.getuser()
     acl_tool = "/google/bin/releases/ganpati-acls/tools/aclcheck"
@@ -261,6 +267,27 @@ def verify_access(version: str):
         log_error(f"Failed to check GitHub permissions: {e}")
         sys.exit(1)
 
+    if check_gcs:
+        log_info("Checking GCS manifest bucket write access...")
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", suffix=".txt", encoding="utf-8"
+            ) as tmp:
+                tmp.write("access check")
+                tmp.flush()
+
+                gcs_dest = "gs://oss-exit-gate-prod-projects-bucket/agents-cli/testpypi/access_test.txt"
+                subprocess.run(
+                    ["gcloud", "storage", "cp", tmp.name, gcs_dest],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+            log_success("GCS write access check passed.")
+        except Exception as e:
+            log_error(f"Failed to write to GCS bucket: {e}")
+            sys.exit(1)
+
 
 # ── Workspace setup ──
 
@@ -283,6 +310,19 @@ def setup_workspace(prefix: str = "agents-cli-release-"):
 def release_all(internal_dir, external_dir, workspace, version, testpypi, *, dryrun):
     tag_name = f"v{version}"
     branch_name = f"release/v{version}"
+
+    log_step(f">>> Checking if internal release tag {tag_name} exists...")
+    check_tag = subprocess.run(
+        ["git", "show-ref", "--verify", "--quiet", f"refs/tags/{tag_name}"],
+        cwd=internal_dir,
+    )
+    if check_tag.returncode != 0:
+        log_error(
+            f"Internal release tag {tag_name} does not exist.\n"
+            "Please run the release action workflow first to create the release and tag:\n"
+            "  https://depot.code.corp.goog/agent-platform/agents-cli/actions/workflows/release.yml"
+        )
+        sys.exit(1)
 
     log_step(f">>> Checking out internal release tag {tag_name}...")
     run_cmd("git", "checkout", tag_name, cwd=internal_dir)
@@ -323,7 +363,7 @@ def release_all(internal_dir, external_dir, workspace, version, testpypi, *, dry
 
     run_cmd("git", "tag", "-a", "-f", "-m", tag_msg, tag_name, cwd=external_dir)
 
-    log_step(f">>> Fetching wheel artifact for {tag_name}...")
+    log_step(f">>> Fetching release artifacts for {tag_name}...")
     wheel_dir = workspace / "wheel"
     wheel_dir.mkdir(parents=True, exist_ok=True)
     try:
@@ -338,7 +378,7 @@ def release_all(internal_dir, external_dir, workspace, version, testpypi, *, dry
         )
     except subprocess.CalledProcessError:
         log_error(
-            f"Failed to download release wheel for {tag_name}. Ensure Release workflow completed successfully."
+            f"Failed to download release artifacts for {tag_name}. Ensure Release workflow completed successfully."
         )
         sys.exit(1)
 
@@ -348,15 +388,22 @@ def release_all(internal_dir, external_dir, workspace, version, testpypi, *, dry
         sys.exit(1)
     wheel_file = wheel_files[0]
 
+    sdist_files = list(wheel_dir.glob("*.tar.gz"))
+    if not sdist_files:
+        log_error("No .tar.gz (sdist) file discovered in download archive.")
+        sys.exit(1)
+    sdist_file = sdist_files[0]
+
     if dryrun:
         log_success(
             f">>> Full release v{version} staged successfully. Re-run with --confirm after reviewing."
         )
         log_info(f"External Git path: {external_dir}")
         log_info(f"Wheel path: {wheel_file}")
+        log_info(f"Sdist path: {sdist_file}")
         return
 
-    log_step(">>> Pushing wheel via OSS Exit Gate...")
+    log_step(">>> Pushing packages via OSS Exit Gate...")
     ar_repo = "https://us-python.pkg.dev/oss-exit-gate-prod/agents-cli--pypi"
     manifest_dest = "gs://oss-exit-gate-prod-projects-bucket/agents-cli/pypi/manifests"
     if testpypi:
@@ -375,6 +422,7 @@ def release_all(internal_dir, external_dir, workspace, version, testpypi, *, dry
         "--repository-url",
         ar_repo,
         str(wheel_file),
+        str(sdist_file),
     )
 
     log_info("Uploading Gate Manifest...")
@@ -411,6 +459,7 @@ def release_all(internal_dir, external_dir, workspace, version, testpypi, *, dry
         "create",
         tag_name,
         str(wheel_file),
+        str(sdist_file),
         "--title",
         f"Release v{version}",
         "--notes-from-tag",
@@ -515,7 +564,7 @@ def main():
 
     verify_tools(need_twine=args.publish_all)
     verify_auth(need_gcloud=args.publish_all)
-    verify_access(version=args.version)
+    verify_access(version=args.version, check_gcs=args.publish_all)
     workspace, internal_dir, external_dir = setup_workspace()
 
     if args.publish_all:

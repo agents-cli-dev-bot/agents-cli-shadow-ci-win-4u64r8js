@@ -16,6 +16,7 @@
 
 import os
 from pathlib import Path
+from unittest.mock import patch
 
 import click
 import pytest
@@ -31,6 +32,7 @@ from google.agents.cli._project import (
     require_a2a_project,
     require_agent_directory,
     require_deployment_target,
+    resolve_gcp_project,
 )
 
 
@@ -104,7 +106,7 @@ class TestReadProjectConfig:
 
 
 class TestChdirProjectRoot:
-    def test_passes_and_stays_when_in_root(self, fs):
+    def test_passes_and_stays_when_in_root(self, fs, capsys):
         fs.create_file(
             "/mock_root/agents-cli-manifest.yaml",
             contents='name: "ok"\n',
@@ -113,8 +115,10 @@ class TestChdirProjectRoot:
         chdir_project_root()
         # Use as_posix() and endswith for platform-agnostic check
         assert Path.cwd().as_posix().endswith("/mock_root")
+        # Already at the root — no move, so nothing is announced.
+        assert "Using project root directory" not in capsys.readouterr().out
 
-    def test_changes_dir_when_in_subdir(self, fs):
+    def test_changes_dir_when_in_subdir(self, fs, capsys):
         fs.create_file(
             "/mock_root/agents-cli-manifest.yaml",
             contents='name: "ok"\n',
@@ -123,6 +127,8 @@ class TestChdirProjectRoot:
         os.chdir("/mock_root/subdir/nested")
         chdir_project_root()
         assert Path.cwd().as_posix().endswith("/mock_root")
+        # Moved up from a subdir — surface which root was used.
+        assert "Using project root directory" in capsys.readouterr().out
 
     def test_chdir_with_explicit_dir(self, fs):
         fs.create_file(
@@ -390,3 +396,44 @@ class TestFindProjectConfig:
     def test_returns_none_when_no_config(self, tmp_path: Path) -> None:
         """Test that find_project_config returns None when no config exists."""
         assert find_project_config(tmp_path) is None
+
+
+class TestResolveGcpProject:
+    """Tests for resolve_gcp_project function."""
+
+    def test_resolve_gcp_project_override(self):
+        """Test resolve_gcp_project with explicit override."""
+        assert resolve_gcp_project("override-proj") == "override-proj"
+
+    @patch.dict(os.environ, {"GOOGLE_CLOUD_PROJECT": "env-proj"}, clear=True)
+    def test_resolve_gcp_project_env_var(self):
+        """Test resolve_gcp_project with GOOGLE_CLOUD_PROJECT env var."""
+        assert resolve_gcp_project() == "env-proj"
+
+    @patch.dict(os.environ, {}, clear=True)
+    @patch("google.agents.cli.auth._get_adc_project")
+    def test_resolve_gcp_project_adc_fallback(self, mock_get_adc_project):
+        """Test resolve_gcp_project falling back to ADC project."""
+        mock_get_adc_project.return_value = "adc-proj"
+
+        assert resolve_gcp_project() == "adc-proj"
+        mock_get_adc_project.assert_called_once()
+
+    @patch.dict(os.environ, {}, clear=True)
+    @patch("google.agents.cli.auth._get_adc_project")
+    def test_resolve_gcp_project_none(self, mock_get_adc_project):
+        """Test resolve_gcp_project when no project can be resolved."""
+        mock_get_adc_project.return_value = None
+
+        assert resolve_gcp_project() == ""
+
+    @patch.dict(os.environ, {}, clear=True)
+    @patch("google.agents.cli.auth._get_adc_project")
+    def test_resolve_gcp_project_required_raises(self, mock_get_adc_project):
+        """Test resolve_gcp_project raises ClickException when required and not found."""
+        mock_get_adc_project.return_value = None
+
+        with pytest.raises(click.ClickException) as excinfo:
+            resolve_gcp_project(required=True)
+
+        assert "Could not determine GCP project" in str(excinfo.value)

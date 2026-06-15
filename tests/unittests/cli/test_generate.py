@@ -122,10 +122,16 @@ def _get_script_env(mock_run):
     return _find_inference_call(mock_run).kwargs.get("env") or {}
 
 
-@patch(
-    "google.agents.cli.eval.cmd_generate.resolve_gcp_project",
-    return_value="test-project",
-)
+@pytest.fixture(autouse=True)
+def stub_gcp_project(monkeypatch):
+    monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
+    with patch(
+        "google.agents.cli.auth._get_adc_project",
+        return_value="test-project",
+    ):
+        yield
+
+
 @patch(
     "google.agents.cli.eval.cmd_generate.read_project_config",
     return_value=ProjectConfig(agent_directory="app", region="us-east1"),
@@ -148,7 +154,7 @@ class TestGenerateCommand:
     _DATASET_IDX = 6
     _OUTPUT_IDX = 7
 
-    def test_generate_help(self, mock_run, mock_cfg, mock_proj):
+    def test_generate_help(self, mock_run, mock_cfg):
         runner = CliRunner()
         result = runner.invoke(main, ["eval", "generate", "--help"])
         assert result.exit_code == 0
@@ -158,7 +164,7 @@ class TestGenerateCommand:
         assert "--region" in result.output
 
     def test_generate_uses_default_dataset_when_flag_omitted(
-        self, mock_run, mock_cfg, mock_proj, fs
+        self, mock_run, mock_cfg, fs
     ):
         fs.create_file(
             "tests/eval/datasets/basic-dataset.json",
@@ -176,27 +182,25 @@ class TestGenerateCommand:
             "basic-dataset.json",
         )
 
-    def test_generate_no_dataset_no_default_fails_clearly(
-        self, mock_run, mock_cfg, mock_proj, fs
-    ):
+    def test_generate_no_dataset_no_default_fails_clearly(self, mock_run, mock_cfg, fs):
         result = CliRunner().invoke(main, ["eval", "generate"])
         assert result.exit_code != 0
         assert "No --dataset specified" in result.output
         assert "tests/eval/datasets/basic-dataset.json" in result.output
 
-    def test_generate_rejects_missing_eval_cases(self, mock_run, mock_cfg, mock_proj, fs):
+    def test_generate_rejects_missing_eval_cases(self, mock_run, mock_cfg, fs):
         fs.create_file("bad.json", contents="{}")
         result = CliRunner().invoke(main, ["eval", "generate", "--dataset", "bad.json"])
         assert result.exit_code != 0
         assert "eval_cases" in result.output
 
-    def test_generate_rejects_empty_eval_cases(self, mock_run, mock_cfg, mock_proj, fs):
+    def test_generate_rejects_empty_eval_cases(self, mock_run, mock_cfg, fs):
         fs.create_file("empty.json", contents='{"eval_cases": []}')
         result = CliRunner().invoke(main, ["eval", "generate", "--dataset", "empty.json"])
         assert result.exit_code != 0
         assert "eval_cases" in result.output
 
-    def test_generate_rejects_invalid_json(self, mock_run, mock_cfg, mock_proj, fs):
+    def test_generate_rejects_invalid_json(self, mock_run, mock_cfg, fs):
         fs.create_file("broken.json", contents="not json{{{")
         result = CliRunner().invoke(
             main, ["eval", "generate", "--dataset", "broken.json"]
@@ -204,7 +208,7 @@ class TestGenerateCommand:
         assert result.exit_code != 0
         assert "not valid JSON" in result.output
 
-    def test_generate_accepts_prompt_only_case(self, mock_run, mock_cfg, mock_proj, fs):
+    def test_generate_accepts_prompt_only_case(self, mock_run, mock_cfg, fs):
         """A case with only a top-level `prompt` (no agent_data) is valid input."""
         prompt_only = json.dumps(
             {
@@ -225,7 +229,7 @@ class TestGenerateCommand:
         assert result.exit_code == 0, result.output
 
     def test_generate_rejects_case_with_neither_prompt_nor_agent_data(
-        self, mock_run, mock_cfg, mock_proj, fs
+        self, mock_run, mock_cfg, fs
     ):
         """A case with neither `prompt` nor `agent_data` is invalid."""
         bad_dataset = json.dumps({"eval_cases": [{"eval_case_id": "x"}]})
@@ -236,7 +240,7 @@ class TestGenerateCommand:
         assert result.exit_code != 0
         assert "missing both 'prompt' and 'agent_data'" in result.output
 
-    def test_generate_runs_uv_script(self, mock_run, mock_cfg, mock_proj, fs):
+    def test_generate_runs_uv_script(self, mock_run, mock_cfg, fs):
         fs.create_file("dataset.json", contents=_VALID_DATASET)
         fs.create_dir("out")
         result = CliRunner().invoke(
@@ -269,9 +273,7 @@ class TestGenerateCommand:
         assert script_env["GOOGLE_CLOUD_LOCATION"] == "us-east1"
         assert script_env["PYTHONUNBUFFERED"] == "1"
 
-    def test_generate_resolves_relative_dataset_to_absolute(
-        self, mock_run, mock_cfg, mock_proj, fs
-    ):
+    def test_generate_resolves_relative_dataset_to_absolute(self, mock_run, mock_cfg, fs):
         fs.create_dir("subdir")
         fs.create_file("subdir/cases.json", contents=_VALID_DATASET)
         result = CliRunner().invoke(
@@ -283,9 +285,7 @@ class TestGenerateCommand:
         dataset_path = Path(dataset_arg)
         assert dataset_path.parts[-2:] == ("subdir", "cases.json")
 
-    def test_generate_default_output_is_timestamped(
-        self, mock_run, mock_cfg, mock_proj, fs
-    ):
+    def test_generate_default_output_is_timestamped(self, mock_run, mock_cfg, fs):
         fs.create_file("dataset.json", contents=_VALID_DATASET)
         result = CliRunner().invoke(
             main,
@@ -301,7 +301,7 @@ class TestGenerateCommand:
         assert output_path.suffix == ".json"
 
     def test_generate_output_nonexistent_path_treated_as_file(
-        self, mock_run, mock_cfg, mock_proj, fs
+        self, mock_run, mock_cfg, fs
     ):
         fs.create_file("dataset.json", contents=_VALID_DATASET)
         result = CliRunner().invoke(
@@ -341,10 +341,6 @@ class TestGenerateCleanup:
                 "google.agents.cli.eval.cmd_generate.read_project_config",
                 return_value=cfg,
             ),
-            patch(
-                "google.agents.cli.eval.cmd_generate.resolve_gcp_project",
-                return_value="test-project",
-            ),
         ):
             CliRunner().invoke(
                 main,
@@ -355,64 +351,8 @@ class TestGenerateCleanup:
         assert not os.path.exists(created_scripts[0])
 
 
-class TestProjectResolution:
-    @patch(
-        "google.agents.cli.eval.cmd_generate.resolve_gcp_project",
-        return_value=None,
-    )
-    @patch(
-        "google.agents.cli.eval.cmd_generate.read_project_config",
-        return_value=ProjectConfig(agent_directory="app"),
-    )
-    def test_generate_no_project_fails_clearly(self, mock_cfg, mock_proj, fs):
-        fs.create_file("dataset.json", contents=_VALID_DATASET)
-        result = CliRunner().invoke(
-            main, ["eval", "generate", "--dataset", "dataset.json"]
-        )
-        assert result.exit_code != 0
-        assert "Could not determine GCP project" in result.output
-        assert "GOOGLE_CLOUD_PROJECT" in result.output
-
-
-class TestProjectOverride:
-    @patch(
-        "google.agents.cli.eval.cmd_generate.resolve_gcp_project",
-        return_value="test-project",
-    )
-    @patch(
-        "google.agents.cli.eval.cmd_generate.read_project_config",
-        return_value=ProjectConfig(agent_directory="app", region="us-east1"),
-    )
-    @patch(
-        "google.agents.cli._runner.subprocess.run",
-        return_value=MagicMock(returncode=0),
-    )
-    def test_generate_project_flag_overrides_resolver(
-        self, mock_run, mock_cfg, mock_proj, fs
-    ):
-        fs.create_file("dataset.json", contents=_VALID_DATASET)
-        result = CliRunner().invoke(
-            main,
-            [
-                "eval",
-                "generate",
-                "--dataset",
-                "dataset.json",
-                "--project",
-                "override-proj",
-            ],
-        )
-        assert result.exit_code == 0, result.output
-        script_env = _get_script_env(mock_run)
-        assert script_env["GOOGLE_CLOUD_PROJECT"] == "override-proj"
-
-
 class TestRegionResolution:
     @patch(
-        "google.agents.cli.eval.cmd_generate.resolve_gcp_project",
-        return_value="test-project",
-    )
-    @patch(
         "google.agents.cli.eval.cmd_generate.read_project_config",
         return_value=ProjectConfig(agent_directory="app", region="us-east1"),
     )
@@ -420,7 +360,7 @@ class TestRegionResolution:
         "google.agents.cli._runner.subprocess.run",
         return_value=MagicMock(returncode=0),
     )
-    def test_generate_region_flag_overrides_cfg(self, mock_run, mock_cfg, mock_proj, fs):
+    def test_generate_region_flag_overrides_cfg(self, mock_run, mock_cfg, fs):
         fs.create_file("dataset.json", contents=_VALID_DATASET)
         result = CliRunner().invoke(
             main,
@@ -444,16 +384,10 @@ class TestRunnerFailurePropagation:
     failed."""
 
     @patch(
-        "google.agents.cli.eval.cmd_generate.resolve_gcp_project",
-        return_value="test-project",
-    )
-    @patch(
         "google.agents.cli.eval.cmd_generate.read_project_config",
         return_value=ProjectConfig(agent_directory="app", region="us-east1"),
     )
-    def test_runner_nonzero_exit_surfaces_as_click_exception(
-        self, mock_cfg, mock_proj, fs
-    ):
+    def test_runner_nonzero_exit_surfaces_as_click_exception(self, mock_cfg, fs):
         fs.create_file("dataset.json", contents=_VALID_DATASET)
 
         def fake_subprocess_run(args, **kwargs):

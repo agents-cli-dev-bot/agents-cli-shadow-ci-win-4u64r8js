@@ -44,7 +44,15 @@ from google.agents.cli.deploy._operation import (
     read_operation,
     write_operation,
 )
-from google.agents.cli.deploy._utils import parse_key_value_pairs, resolve_service_name
+from google.agents.cli.deploy._utils import (
+    DEFAULT_CONCURRENCY,
+    DEFAULT_CPU,
+    DEFAULT_MAX_INSTANCES,
+    DEFAULT_MEMORY,
+    DEFAULT_MIN_INSTANCES,
+    DEFAULT_NUM_WORKERS,
+    parse_key_value_pairs,
+)
 from google.agents.cli.scaffold.utils.language import get_project_version
 
 # Suppress google-cloud-storage version compatibility warning
@@ -346,8 +354,8 @@ def deploy_agent_runtime(
     *,
     cfg: ProjectConfig,
     project: str,
+    display_name: str,
     location: str = "us-east1",
-    display_name: str | None = None,
     description: str = "",
     source_packages: tuple[str, ...] | None = None,
     entrypoint_module: str | None = None,
@@ -357,12 +365,12 @@ def deploy_agent_runtime(
     set_secrets: str | None = None,
     labels: str | None = None,
     service_account: str | None = None,
-    min_instances: int = 1,
-    max_instances: int = 10,
-    cpu: str = "4",
-    memory: str = "8Gi",
-    container_concurrency: int = 9,
-    num_workers: int = 1,
+    min_instances: int = DEFAULT_MIN_INSTANCES,
+    max_instances: int = DEFAULT_MAX_INSTANCES,
+    cpu: str = DEFAULT_CPU,
+    memory: str = DEFAULT_MEMORY,
+    container_concurrency: int = DEFAULT_CONCURRENCY,
+    num_workers: int = DEFAULT_NUM_WORKERS,
     agent_identity: bool = False,
     no_wait: bool = False,
     psc_interface_config: dict | None = None,
@@ -372,8 +380,8 @@ def deploy_agent_runtime(
     Args:
         cfg: Project configuration from pyproject.toml.
         project: GCP project ID. Defaults to ADC project.
-        location: GCP region.
         display_name: Display name for the agent engine.
+        location: GCP region.
         description: Description of the agent.
         source_packages: Source packages to deploy.
         entrypoint_module: Python module path for the agent entrypoint.
@@ -405,7 +413,6 @@ def deploy_agent_runtime(
         )
 
     agent_dir = cfg.agent_directory
-    display_name = display_name or resolve_service_name(cfg)
     source_packages = source_packages or (f"./{agent_dir}",)
     entrypoint_module = entrypoint_module or f"{agent_dir}.agent_runtime_app"
 

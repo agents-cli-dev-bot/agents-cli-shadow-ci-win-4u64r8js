@@ -176,14 +176,7 @@ def cmd_grade(
 
     try:
         if needs_gcp:
-            resolved_project = project or _project.resolve_gcp_project()
-            if not resolved_project:
-                raise click.ClickException(
-                    "Could not determine GCP project. Set one with:\n"
-                    " * pass --project <PROJECT_ID>\n"
-                    " * export GOOGLE_CLOUD_PROJECT=<PROJECT_ID>\n"
-                    " * gcloud config set project <PROJECT_ID>"
-                )
+            resolved_project = _project.resolve_gcp_project(project, required=True)
             resolved_region = resolve_eval_region(region)
             client = _vertex_loader.Client(
                 project=resolved_project, location=resolved_region

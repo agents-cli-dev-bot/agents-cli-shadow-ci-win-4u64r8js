@@ -122,21 +122,12 @@ def cmd_analyze(
             )
         )
 
-    if not project:
-        project = resolve_gcp_project()
-
-    if not project:
-        raise click.ClickException(
-            "Could not determine GCP project.\n"
-            "  Pass --project <PROJECT_ID> or set a default:\n"
-            "    gcloud config set project <PROJECT_ID>"
-        )
-
+    resolved_project = resolve_gcp_project(project, required=True)
     # The only location supported by the service is global.
-    project_location = "global"
+    resolved_location = "global"
 
     try:
-        client = vertexai.Client(project=project, location=project_location)
+        client = vertexai.Client(project=resolved_project, location=resolved_location)
     except Exception as e:
         raise click.ClickException(f"Failed to instantiate Vertex AI Client: {e}") from e
 

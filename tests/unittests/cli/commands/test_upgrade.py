@@ -267,6 +267,74 @@ class TestUpgradeE2E:
     @patch("google.agents.cli.scaffold.commands.upgrade._ensure_uvx_available")
     @patch("google.agents.cli.scaffold.utils.merge.run_create_command")
     @patch("google.agents.cli.scaffold.commands.upgrade.get_current_version")
+    def test_structural_refactor_removes_old_entrypoint_and_updates_terraform(
+        self, mock_version, mock_create, mock_uvx, tmp_path: pathlib.Path
+    ) -> None:
+        """A version that deleted a file and rewrote another applies both.
+
+        Mirrors the runtime refactor: the old version shipped
+        app/agent_runtime_app.py and a python_spec service.tf; the new one drops
+        the entrypoint and switches service.tf to image_spec. With a genuine old
+        baseline, the entrypoint is removed and service.tf is auto-updated.
+
+        This guards that upgrade *threads* old_version into the merge (the
+        version-branched mock relies on it). That run_create_command actually
+        routes a real version to the uvx path is guarded separately in
+        test_merge.py::TestRunCreateCommandRouting.
+        """
+        mock_version.return_value = "0.31.0"
+        mock_uvx.return_value = True
+
+        old_service_tf = (
+            'python_spec {\n  entrypoint_module = "app.agent_runtime_app"\n}\n'
+        )
+        new_service_tf = "image_spec {}\n"
+
+        def create_template(_args, output_dir, project_name, version=None):
+            del _args
+            template_dir = output_dir / project_name
+            (template_dir / "app").mkdir(parents=True)
+            tf_dir = template_dir / "deployment" / "terraform" / "single-project"
+            tf_dir.mkdir(parents=True)
+            v = version or "0.31.0"
+            (template_dir / "agents-cli-manifest.yaml").write_text(
+                f'name: "test"\nbase_template: "adk"\nacli_version: "{v}"\n'
+            )
+            if version == "0.30.0":
+                (template_dir / "app" / "agent_runtime_app.py").write_text("# old\n")
+                (tf_dir / "service.tf").write_text(old_service_tf)
+            else:
+                (template_dir / "app" / "fast_api_app.py").write_text("# new\n")
+                (tf_dir / "service.tf").write_text(new_service_tf)
+            return True
+
+        mock_create.side_effect = create_template
+
+        # Current project == what 0.30.0 generated, untouched by the user.
+        (tmp_path / "app").mkdir()
+        tf_dir = tmp_path / "deployment" / "terraform" / "single-project"
+        tf_dir.mkdir(parents=True)
+        (tmp_path / "app" / "agent_runtime_app.py").write_text("# old\n")
+        (tf_dir / "service.tf").write_text(old_service_tf)
+        (tmp_path / "agents-cli-manifest.yaml").write_text(
+            'name: "test"\nbase_template: "adk"\nacli_version: "0.30.0"\n'
+        )
+
+        runner = CliRunner()
+        result = runner.invoke(upgrade, [str(tmp_path), "--auto-approve"])
+        assert result.exit_code == 0, strip_ansi(result.output)
+
+        # Old entrypoint removed; new container entrypoint added.
+        assert not (tmp_path / "app" / "agent_runtime_app.py").exists()
+        assert (tmp_path / "app" / "fast_api_app.py").exists()
+        # service.tf upgraded to the container layout.
+        service_tf = (tf_dir / "service.tf").read_text()
+        assert "image_spec" in service_tf
+        assert "entrypoint_module" not in service_tf
+
+    @patch("google.agents.cli.scaffold.commands.upgrade._ensure_uvx_available")
+    @patch("google.agents.cli.scaffold.utils.merge.run_create_command")
+    @patch("google.agents.cli.scaffold.commands.upgrade.get_current_version")
     def test_skips_agent_code(
         self, mock_version, mock_create, mock_uvx, tmp_path: pathlib.Path
     ) -> None:

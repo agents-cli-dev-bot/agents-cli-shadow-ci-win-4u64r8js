@@ -112,8 +112,8 @@ resource "google_cloud_run_v2_service" "app" {
 {%- endif %}
       resources {
         limits = {
-          cpu    = "4"
-          memory = "8Gi"
+          cpu    = "1"
+          memory = "4Gi"
         }
       }
 {%- if cookiecutter.data_ingestion %}
@@ -197,7 +197,7 @@ resource "google_cloud_run_v2_service" "app" {
     }
 
     service_account = google_service_account.app_sa.email
-    max_instance_request_concurrency = 40
+    max_instance_request_concurrency = 8
 
     scaling {
       min_instance_count = 1

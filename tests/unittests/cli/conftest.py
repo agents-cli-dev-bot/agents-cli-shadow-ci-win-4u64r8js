@@ -12,14 +12,44 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import os
 import sys
 from unittest.mock import patch
 
 import click
 import pytest
+from pyfakefs.fake_filesystem_unittest import Patcher
 
 from google.agents.cli.main import main
+
+# isort: split
+# Eagerly import all lazy-loaded CLI commands and project modules.
+# Because conftest.py disables pyfakefs dynamic patching (use_dynamic_patch=False)
+# to keep mocks stable, any module lazy-loaded during a test will bypass the fake
+# filesystem. Importing them here ensures they are in sys.modules and successfully
+# patched before any test runs.
+import google.agents.cli._project  # noqa: F401
+import google.agents.cli.auth  # noqa: F401
+import google.agents.cli.data.cmd_data_ingestion  # noqa: F401
+import google.agents.cli.deploy.cmd_deploy  # noqa: F401
+import google.agents.cli.dev.cmd_install  # noqa: F401
+import google.agents.cli.dev.cmd_lint  # noqa: F401
+import google.agents.cli.dev.cmd_playground  # noqa: F401
+import google.agents.cli.eval.cmd_analyze  # noqa: F401
+import google.agents.cli.eval.cmd_compare  # noqa: F401
+import google.agents.cli.eval.cmd_dataset  # noqa: F401
+import google.agents.cli.eval.cmd_eval_group  # noqa: F401
+import google.agents.cli.eval.cmd_grade  # noqa: F401
+import google.agents.cli.eval.cmd_metric  # noqa: F401
+import google.agents.cli.eval.cmd_optimize  # noqa: F401
+import google.agents.cli.eval.cmd_submit  # noqa: F401
+import google.agents.cli.info.cmd_info  # noqa: F401
+import google.agents.cli.infra.cmd_datastore  # noqa: F401
+import google.agents.cli.infra.cmd_infra  # noqa: F401
+import google.agents.cli.infra.cmd_infra_single_project  # noqa: F401
+import google.agents.cli.publish.cmd_publish  # noqa: F401
+import google.agents.cli.run.cmd_run  # noqa: F401
+import google.agents.cli.setup.cmd_setup  # noqa: F401
+import google.agents.cli.setup.cmd_update  # noqa: F401
 
 
 @pytest.fixture(autouse=True)
@@ -152,3 +182,55 @@ def setup_env(monkeypatch):
     monkeypatch.setenv("GOOGLE_CLOUD_LOCATION", "us-central1")
     monkeypatch.setenv("TERM", "dumb")
     monkeypatch.setenv("NO_COLOR", "1")
+
+
+@pytest.fixture(autouse=True)
+def detect_unpatched_lazy_imports(request):
+    """Ensure no project modules are lazy-imported during pyfakefs tests.
+
+    Because pyfakefs is configured with use_dynamic_patch=False, any module
+    imported during a test (lazy-loaded) will bypass pyfakefs patching and
+    access the real filesystem.
+
+    This fixture detects such imports and fails the test with a clear fix.
+    """
+    if "fs" not in request.fixturenames:
+        yield
+        return
+
+    initial_modules = set(sys.modules.keys())
+
+    yield
+
+    post_modules = set(sys.modules.keys())
+    newly_imported = post_modules - initial_modules
+
+    lazy_project_modules = [
+        mod for mod in newly_imported if mod.startswith("google.agents.cli")
+    ]
+
+    if lazy_project_modules:
+        pytest.fail(
+            f"\n❌ [CRITICAL] Pyfakefs Isolation Leak Detected!\n"
+            f"The following project modules were lazy-imported during the test '{request.node.name}':\n"
+            f"  {', '.join(sorted(lazy_project_modules))}\n\n"
+            f"Because conftest.py disables dynamic patching (use_dynamic_patch=False), "
+            f"these modules were NOT patched and accessed the REAL filesystem instead of the fake one.\n\n"
+            f"👉 FIX: Eagerly import these modules at the top of '{request.module.__file__}' "
+            f"so they are patched before the test starts."
+        )
+
+
+@pytest.fixture
+def fs():
+    """Override pyfakefs's `fs` fixture with dynamic patching disabled globally.
+
+    Dynamic patching hot-reloads modules that touch the filesystem mid-test,
+    which silently rebinds module-level attributes and breaks `mock.patch`
+    targets set up by enclosing fixtures. Disabling it keeps mocks stable
+    for the duration of the test.
+    """
+    patcher = Patcher(use_dynamic_patch=False)
+    patcher.setUp()
+    yield patcher.fs
+    patcher.tearDown()

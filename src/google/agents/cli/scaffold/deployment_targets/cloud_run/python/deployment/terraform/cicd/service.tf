@@ -153,8 +153,8 @@ resource "google_cloud_run_v2_service" "app" {
 {%- endif %}
       resources {
         limits = {
-          cpu    = "4"
-          memory = "8Gi"
+          cpu    = "1"
+          memory = "4Gi"
         }
         cpu_idle = false
       }
@@ -240,7 +240,7 @@ resource "google_cloud_run_v2_service" "app" {
     }
 
     service_account                = google_service_account.app_sa[each.key].email
-    max_instance_request_concurrency = 40
+    max_instance_request_concurrency = 8
 
     scaling {
       min_instance_count = 1

@@ -32,7 +32,6 @@ def check_license_headers(fix: bool) -> bool:
         "src/google/agents/cli/scaffold/agents/**",
         "src/google/agents/cli/scaffold/base_templates/**",
         "src/google/agents/cli/scaffold/deployment_targets/**",
-        "src/google/agents/cli/scaffold/frontends/**",
         "src/google/agents/cli/scaffold/resources/**",
         "src/google/agents/cli/scaffold/sample_data/**",
         # pyproject.toml has a license field, no need for header text

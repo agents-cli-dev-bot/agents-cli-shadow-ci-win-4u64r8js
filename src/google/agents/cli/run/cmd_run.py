@@ -66,6 +66,9 @@ class _DispatchTarget(NamedTuple):
     headers: dict
     mode: str
     app_name: str
+    # True only when this invocation started the local server; False when a
+    # running server was reused or for remote (--url) runs.
+    started_server: bool = False
 
 
 def _resolve_dispatch_target(
@@ -107,12 +110,13 @@ def _resolve_dispatch_target(
     chdir_project_root()
     cfg = read_project_config()
     require_agent_directory(cfg)
-    port = ensure_server(Path.cwd(), cfg.agent_directory, trace_to_cloud=trace_to_cloud)
+    server = ensure_server(Path.cwd(), cfg.agent_directory, trace_to_cloud=trace_to_cloud)
     return _DispatchTarget(
-        service_url=f"http://127.0.0.1:{port}",
+        service_url=f"http://127.0.0.1:{server.port}",
         headers={},
         mode="adk",
         app_name=app_name or cfg.agent_directory,
+        started_server=server.started,
     )
 
 
@@ -206,7 +210,11 @@ def _build_remote_headers(
 @click.option(
     "--session-id",
     default=None,
-    help="Resume an existing session/conversation context. Requires --start-server for local sessions.",
+    help=(
+        "Resume an existing session. A local session lives in the running "
+        "server's memory — keep the server alive with --start-server to "
+        "resume it across runs."
+    ),
 )
 @click.option(
     "--header",
@@ -222,8 +230,8 @@ def _build_remote_headers(
     default=False,
     help=(
         "Keep the local server running after execution. The server persists until "
-        "stopped with --stop-server, resulting in less overhead for subsequent "
-        "run requests. Sessions require this flag to persist state."
+        "stopped with --stop-server, giving subsequent run requests less overhead "
+        "and keeping in-memory sessions alive between runs."
     ),
 )
 @click.option(
@@ -270,12 +278,12 @@ def cmd_run(
     MESSAGE is the prompt to send to the agent.
 
     \b
-    Run from your project directory to query the agent locally. By default,
-    the local server is shut down after the command completes. Use
-    --start-server to keep the server running in the background, which
-    improves efficiency for multiple requests and is required for local
-    sessions. A running server persists until stopped with --stop-server.
-    After 30 minutes idle, any request will restart the server.
+    Run from your project directory to query the agent locally. A plain run
+    starts a one-off server and shuts it down when it finishes; pass
+    --start-server to keep the server running in the background instead.
+    Once a server is running, later plain runs reuse it (and leave it
+    running), so repeated requests are faster. Stop a persistent server with
+    --stop-server. After 30 minutes idle, the next request restarts it.
 
     \b
     Use --url to query a deployed agent instead. Requires
@@ -287,7 +295,9 @@ def cmd_run(
 
     \b
     Supports --file for multimodal input and --session-id for
-    conversation continuity. Local sessions require --start-server.
+    conversation continuity. A local session lives in the running server's
+    memory, so keep the server alive with --start-server to resume it
+    across separate runs.
 
     \b
     Binary artifacts (images, audio, files) returned by the agent are
@@ -318,40 +328,38 @@ def cmd_run(
     if url:
         click.echo(f"Querying remote agent: {url} (mode: {target.mode})")
 
-    should_stop_server = not url and not start_server
+    # Only tear down a server this invocation started; a reused persistent
+    # server (e.g. from --start-server) is left running.
+    should_stop_server = not url and not start_server and target.started_server
     try:
-        try:
-            _dispatch_query(
-                service_url=target.service_url,
-                message=message,
-                files=files,
-                headers=target.headers,
-                mode=target.mode,
-                app_name=target.app_name,
-                session_id=session_id,
-                verbose=verbose,
-            )
-        except (
-            requests.ConnectionError,
-            requests.Timeout,
-            httpx.TransportError,
-        ) as exc:
-            if not url:
-                raise
-            raise click.ClickException(
-                f"Could not reach remote agent at: {url}\n"
-                f"  {exc}\n"
-                "  Check that the URL is correct and the service is running."
-            ) from exc
-    except Exception:
+        _dispatch_query(
+            service_url=target.service_url,
+            message=message,
+            files=files,
+            headers=target.headers,
+            mode=target.mode,
+            app_name=target.app_name,
+            session_id=session_id,
+            verbose=verbose,
+        )
+    except (
+        requests.ConnectionError,
+        requests.Timeout,
+        httpx.TransportError,
+    ) as exc:
         if not url:
-            # If we got an error for the local server,
-            # stop it so that a later retry will start a fresh one.
+            # The local server is unreachable or wedged — stop it (even one we
+            # reused) so a later retry starts a fresh one.
             should_stop_server = True
-        raise
+            raise
+        raise click.ClickException(
+            f"Could not reach remote agent at: {url}\n"
+            f"  {exc}\n"
+            "  Check that the URL is correct and the service is running."
+        ) from exc
     finally:
         if should_stop_server:
-            chdir_project_root()
+            # cwd is the project root here (set by _resolve_dispatch_target).
             stop_server(Path.cwd())
 
 
@@ -420,11 +428,15 @@ def _dispatch_query(
 
 
 def _print_session_id(session_id: str | None) -> None:
-    """Print session ID footer with resume hint."""
+    """Print session ID footer with a copy-pasteable resume command."""
     if not session_id:
         return
     click.echo()
-    click.secho(f"Session: {session_id} (resume with --session-id)", dim=True)
+    click.secho(f"Session: {session_id}", dim=True)
+    click.secho(
+        f'  Resume with: agents-cli run "<message>" --session-id {session_id}',
+        dim=True,
+    )
 
 
 def _print_artifacts(paths: list[str]) -> None:

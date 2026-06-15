@@ -160,10 +160,13 @@ def run_npx_skills(args: list[str], spinner_msg: str) -> list[str]:
     click.secho(f"  \u25b8 {shlex.join(full_args)}", fg="cyan", dim=True)
 
     summary_lines = []
+    # Leave stderr attached to the terminal (stderr=None) rather than capturing
+    # it. We only ever echo stderr, so piping it would just add a second stream
+    # we'd have to drain concurrently to avoid a pipe-buffer deadlock.
     proc = popen_resolved(
         full_args,
         stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        stderr=None,
         text=True,
         encoding="utf-8",
         errors="replace",
@@ -201,11 +204,7 @@ def run_npx_skills(args: list[str], spinner_msg: str) -> list[str]:
     proc.wait()
 
     if proc.returncode != 0:
-        stderr = proc.stderr.read() if proc.stderr else ""
-        click.secho("  Error running npx skills:", fg="red")
-        if stderr.strip():
-            for line in stderr.strip().splitlines():
-                click.echo(f"  {line}")
+        # stderr already streamed to the terminal above.
         raise click.ClickException("npx skills failed")
 
     return summary_lines

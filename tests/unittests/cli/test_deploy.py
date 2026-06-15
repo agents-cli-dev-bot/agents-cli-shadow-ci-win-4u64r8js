@@ -15,6 +15,7 @@
 """Tests for agents deploy command."""
 
 import json
+import os
 import subprocess
 from unittest.mock import MagicMock, patch
 
@@ -30,6 +31,7 @@ from google.agents.cli.deploy._operation import (
     read_operation,
     write_operation,
 )
+from google.agents.cli.deploy._utils import resolve_service_name
 from google.agents.cli.deploy.agent_runtime import (
     _build_runtime_env_vars,
     _generate_requirements_file,
@@ -38,6 +40,152 @@ from google.agents.cli.deploy.agent_runtime import (
 )
 from google.agents.cli.deploy.cmd_deploy import _build_psc_interface_config
 from google.agents.cli.main import main
+
+
+class TestResolveServiceName:
+    """Precedence: override > project_name > 'agent'."""
+
+    def test_falls_back_to_generic_name(self):
+        assert resolve_service_name(ProjectConfig(), None) == "agent"
+
+    def test_uses_project_name(self):
+        cfg = ProjectConfig(project_name="horizon")
+        assert resolve_service_name(cfg, None) == "horizon"
+
+    def test_override_beats_project_name(self):
+        cfg = ProjectConfig(project_name="horizon")
+        assert resolve_service_name(cfg, "ad-hoc") == "ad-hoc"
+
+
+class TestServiceNameFlag:
+    """--service-name overrides the derived service name across all targets."""
+
+    @patch("google.agents.cli.deploy.cmd_deploy.read_project_config")
+    # Cloud Run deploy reads the project number to build APP_URL via
+    # subprocess.run; raising here makes that lookup fail so the deploy skips
+    # APP_URL injection and we can assert on the gcloud run deploy command
+    # without a real GCP call.
+    @patch(
+        "google.agents.cli.deploy.cmd_deploy.subprocess.run",
+        side_effect=subprocess.CalledProcessError(1, "gcloud"),
+    )
+    @patch("google.agents.cli.deploy.cmd_deploy.subprocess.Popen")
+    def test_cloud_run_flag_sets_service_name(
+        self, mock_popen, _mock_run, mock_read_config
+    ):
+        mock_read_config.return_value = ProjectConfig(
+            deployment_target="cloud_run", project_name="horizon"
+        )
+        mock_popen.return_value = MagicMock(returncode=0)
+        mock_popen.return_value.stderr.read.return_value = ""
+
+        runner = CliRunner()
+        runner.invoke(main, ["deploy", "--no-confirm-project", "--service-name", "lha"])
+
+        call_args = mock_popen.call_args[0][0]
+        assert call_args[:4] == ["gcloud", "run", "deploy", "lha"]
+
+    @patch("google.agents.cli.deploy.cmd_deploy.read_project_config")
+    @patch("google.agents.cli.deploy.cmd_deploy.deploy_agent_runtime")
+    def test_agent_runtime_flag_sets_display_name(self, mock_deploy, mock_read_config):
+        mock_read_config.return_value = ProjectConfig(
+            deployment_target="agent_runtime",
+            agent_directory="app",
+            project_name="horizon",
+        )
+
+        runner = CliRunner()
+        runner.invoke(main, ["deploy", "--no-confirm-project", "--service-name", "lha"])
+
+        assert mock_deploy.call_args[1]["display_name"] == "lha"
+
+    @patch("google.agents.cli.deploy.cmd_deploy.read_project_config")
+    @patch("google.agents.cli.deploy.cmd_deploy.run")
+    def test_cloud_run_status_describes_overridden_service(
+        self, mock_run, mock_read_config
+    ):
+        # --status must check the same service --service-name deployed to.
+        mock_read_config.return_value = ProjectConfig(
+            deployment_target="cloud_run", project_name="horizon"
+        )
+        mock_run.return_value = MagicMock(
+            returncode=0,
+            stdout=json.dumps(
+                {"status": {"conditions": [{"type": "Ready", "status": "True"}]}}
+            ),
+        )
+
+        runner = CliRunner()
+        runner.invoke(
+            main,
+            [
+                "deploy",
+                "--status",
+                "--no-confirm-project",
+                "--project",
+                "my-proj",
+                "--service-name",
+                "lha",
+            ],
+        )
+
+        describe_args = mock_run.call_args[0][0]
+        assert "describe" in describe_args
+        assert "lha" in describe_args
+
+    @patch("google.agents.cli.deploy.cmd_deploy.read_project_config")
+    def test_gke_rejects_service_name_flag(self, mock_read_config):
+        # GKE resource names are owned by Terraform, so --service-name can't
+        # rename them — the flag is rejected rather than silently ignored.
+        mock_read_config.return_value = ProjectConfig(
+            deployment_target="gke", project_name="horizon"
+        )
+
+        runner = CliRunner()
+        result = runner.invoke(
+            main,
+            [
+                "deploy",
+                "--no-confirm-project",
+                "--project",
+                "my-proj",
+                "--image",
+                "gcr.io/proj/img:v1",
+                "--service-name",
+                "lha",
+            ],
+        )
+
+        assert result.exit_code != 0
+        assert "not supported for GKE" in result.output
+
+    @patch("google.agents.cli.deploy.cmd_deploy.read_project_config")
+    @patch("google.agents.cli.deploy.cmd_deploy.run")
+    def test_gke_uses_project_name(self, mock_run, mock_read_config):
+        # GKE deploys under the project name to stay in lockstep with
+        # Terraform's var.project_name.
+        mock_read_config.return_value = ProjectConfig(
+            deployment_target="gke", project_name="horizon"
+        )
+        mock_run.return_value = MagicMock(returncode=0, stdout="10.0.0.1")
+
+        runner = CliRunner()
+        runner.invoke(
+            main,
+            [
+                "deploy",
+                "--no-confirm-project",
+                "--project",
+                "my-proj",
+                "--image",
+                "gcr.io/proj/img:v1",
+            ],
+        )
+
+        cmd_strs = [
+            " ".join(str(a) for a in call[0][0]) for call in mock_run.call_args_list
+        ]
+        assert any("deployment/horizon" in s for s in cmd_strs)
 
 
 @pytest.fixture(autouse=True)
@@ -60,16 +208,17 @@ def setup_project_root(fs):
 
 
 @pytest.fixture(autouse=True)
-def _mock_resolve_project():
+def _mock_resolve_project(monkeypatch):
     """All deploy tests get a resolved project by default.
 
-    Tests that exercise project resolution directly should mock ``run``
-    to return appropriate gcloud output instead of relying on this
-    fixture.  The fixture is an ``autouse`` convenience so that the
+    Tests that exercise project resolution directly should mock
+    ``_get_adc_project`` to return "" or another stub instead of relying on
+    the default value. The fixture is an ``autouse`` convenience so that the
     majority of tests don't need to care about project resolution.
     """
+    monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
     with patch(
-        "google.agents.cli.deploy.cmd_deploy.resolve_gcp_project",
+        "google.agents.cli.auth._get_adc_project",
         return_value="test-project",
     ):
         yield
@@ -261,7 +410,10 @@ class TestGenerateRequirementsFile:
                     project_name="test-agent",
                 )
                 deploy_agent_runtime(
-                    cfg=cfg, project="test-project", requirements_file="/tmp/reqs.txt"
+                    cfg=cfg,
+                    project="test-project",
+                    display_name="test-agent",
+                    requirements_file="/tmp/reqs.txt",
                 )
                 mock_gen.assert_not_called()
 
@@ -294,6 +446,168 @@ class TestDeployCommand:
             assert mock_deploy.called
             call_kwargs = mock_deploy.call_args[1]
             assert call_kwargs["cfg"] is cfg
+
+    @patch("google.agents.cli.deploy.cmd_deploy.read_project_config")
+    @patch("google.agents.cli.deploy.cmd_deploy.deploy_agent_runtime")
+    def test_deploy_agent_runtime_forwards_machine_shape(self, mock_deploy, mock_read):
+        """Machine-shape flags are forwarded to deploy_agent_runtime()."""
+        cfg = ProjectConfig(
+            deployment_target="agent_runtime",
+            agent_directory="app",
+            project_name="test-agent",
+        )
+        mock_read.return_value = cfg
+        runner = CliRunner()
+        result = runner.invoke(
+            main,
+            [
+                "deploy",
+                "--no-confirm-project",
+                "--cpu",
+                "8",
+                "--memory",
+                "16Gi",
+                "--min-instances",
+                "2",
+                "--max-instances",
+                "20",
+                "--concurrency",
+                "4",
+                "--num-workers",
+                "2",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        call_kwargs = mock_deploy.call_args[1]
+        assert call_kwargs["cpu"] == "8"
+        assert call_kwargs["memory"] == "16Gi"
+        assert call_kwargs["min_instances"] == 2
+        assert call_kwargs["max_instances"] == 20
+        assert call_kwargs["container_concurrency"] == 4
+        assert call_kwargs["num_workers"] == 2
+
+    def test_deploy_machine_shape_defaults_applied(self):
+        """Unset shape flags are resolved to the shared defaults and forwarded."""
+        cfg = ProjectConfig(
+            deployment_target="agent_runtime",
+            agent_directory="app",
+            project_name="test-agent",
+        )
+        with (
+            patch(
+                "google.agents.cli.deploy.cmd_deploy.deploy_agent_runtime"
+            ) as mock_deploy,
+            patch(
+                "google.agents.cli.deploy.cmd_deploy.read_project_config",
+                return_value=cfg,
+            ),
+        ):
+            runner = CliRunner()
+            runner.invoke(main, ["deploy", "--no-confirm-project"])
+            call_kwargs = mock_deploy.call_args[1]
+            assert call_kwargs["cpu"] == "1"
+            assert call_kwargs["memory"] == "4Gi"
+            assert call_kwargs["min_instances"] == 1
+            assert call_kwargs["max_instances"] == 10
+            assert call_kwargs["container_concurrency"] == 8
+            assert call_kwargs["num_workers"] == 1
+
+    def _run_cloud_run_deploy(self, cfg, extra_args):
+        """Invoke a Cloud Run deploy and return the gcloud arg list passed to Popen."""
+        mock_result = MagicMock(returncode=0)
+        mock_result.stderr.read.return_value = ""
+        with (
+            patch(
+                "google.agents.cli.deploy.cmd_deploy.subprocess.Popen",
+                return_value=mock_result,
+            ) as mock_popen,
+            patch(
+                "google.agents.cli.deploy.cmd_deploy.subprocess.run",
+                side_effect=subprocess.CalledProcessError(1, "gcloud"),
+            ),
+            patch(
+                "google.agents.cli.deploy.cmd_deploy.read_project_config",
+                return_value=cfg,
+            ),
+        ):
+            runner = CliRunner()
+            runner.invoke(main, ["deploy", "--no-confirm-project", *extra_args])
+            return mock_popen.call_args[0][0]
+
+    def test_deploy_cloud_run_forwards_machine_shape(self):
+        """Sizing flags are forwarded to gcloud run deploy on Cloud Run."""
+        cfg = ProjectConfig(deployment_target="cloud_run", project_name="test-agent")
+        args = self._run_cloud_run_deploy(
+            cfg,
+            [
+                "--cpu",
+                "8",
+                "--memory",
+                "16Gi",
+                "--min-instances",
+                "2",
+                "--max-instances",
+                "20",
+                "--concurrency",
+                "4",
+            ],
+        )
+        assert args[args.index("--cpu") + 1] == "8"
+        assert args[args.index("--memory") + 1] == "16Gi"
+        assert args[args.index("--min-instances") + 1] == "2"
+        assert args[args.index("--max-instances") + 1] == "20"
+        assert args[args.index("--concurrency") + 1] == "4"
+
+    def test_deploy_cloud_run_applies_shared_defaults(self):
+        """With no sizing flags, Cloud Run gets the shared defaults (matching Agent Runtime)."""
+        cfg = ProjectConfig(deployment_target="cloud_run", project_name="test-agent")
+        args = self._run_cloud_run_deploy(cfg, [])
+        assert args[args.index("--cpu") + 1] == "1"
+        assert args[args.index("--memory") + 1] == "4Gi"
+        assert args[args.index("--min-instances") + 1] == "1"
+        assert args[args.index("--max-instances") + 1] == "10"
+        assert args[args.index("--concurrency") + 1] == "8"
+
+    def test_deploy_cloud_run_min_instances_zero_forwarded(self):
+        """--min-instances 0 (falsy) is forwarded, not dropped for the default."""
+        cfg = ProjectConfig(deployment_target="cloud_run", project_name="test-agent")
+        args = self._run_cloud_run_deploy(cfg, ["--min-instances", "0"])
+        assert args[args.index("--min-instances") + 1] == "0"
+
+    def test_deploy_num_workers_rejected_on_cloud_run(self):
+        """--num-workers is Agent-Runtime-only."""
+        cfg = ProjectConfig(deployment_target="cloud_run", project_name="test-agent")
+        with patch(
+            "google.agents.cli.deploy.cmd_deploy.read_project_config",
+            return_value=cfg,
+        ):
+            runner = CliRunner()
+            result = runner.invoke(
+                main, ["deploy", "--no-confirm-project", "--num-workers", "2"]
+            )
+            assert result.exit_code != 0
+            assert "--num-workers" in result.output
+            assert "Agent Runtime" in result.output
+
+    def test_deploy_machine_shape_rejected_on_gke(self):
+        """Sizing flags are rejected on GKE (configured via Terraform/HPA)."""
+        cfg = ProjectConfig(deployment_target="gke", project_name="test-agent")
+        with patch(
+            "google.agents.cli.deploy.cmd_deploy.read_project_config",
+            return_value=cfg,
+        ):
+            runner = CliRunner()
+            result = runner.invoke(main, ["deploy", "--no-confirm-project", "--cpu", "8"])
+            assert result.exit_code != 0
+            assert "--cpu" in result.output
+            assert "GKE" in result.output
+
+            mem_result = runner.invoke(
+                main, ["deploy", "--no-confirm-project", "--memory", "8Gi"]
+            )
+            assert mem_result.exit_code != 0
+            assert "--memory" in mem_result.output
+            assert "GKE" in mem_result.output
 
     def test_deploy_cloud_run(self):
         """Cloud Run target dispatches to gcloud."""
@@ -626,11 +940,12 @@ class TestDeployTargetFlag:
         )
         assert result.exit_code == 0
         call_args = mock_popen.call_args[0][0]
-        assert "gcloud" in call_args
-        assert "run" in call_args
-        assert "deploy" in call_args
-        # The missing-manifest defaults should be surfaced, not silent.
+        # No manifest and no --service-name → deploys under the generic default.
+        assert call_args[:4] == ["gcloud", "run", "deploy", "agent"]
+        # The missing-manifest defaults (including the generic name) should be
+        # surfaced, not silent.
         assert "No agents-cli-manifest.yaml found" in caplog.text
+        assert "service name:    agent" in caplog.text
 
     def test_no_manifest_no_flag_still_fails(self, fs):
         """With no manifest and no flag, the project-root gate raises as before."""
@@ -730,7 +1045,9 @@ class TestIntrospectAgentViaSubprocess:
                     agent_directory="app",
                     project_name="test-agent",
                 )
-                deploy_agent_runtime(cfg=cfg, project="test-project")
+                deploy_agent_runtime(
+                    cfg=cfg, project="test-project", display_name="test-agent"
+                )
                 mock_introspect.assert_called_once_with(
                     "app.agent_runtime_app", "agent_runtime"
                 )
@@ -751,7 +1068,12 @@ class TestDeployAgentRuntime:
         with pytest.raises(
             click.ClickException, match="Region 'global' is not supported"
         ):
-            deploy_agent_runtime(cfg=cfg, project="test-project", location="global")
+            deploy_agent_runtime(
+                cfg=cfg,
+                project="test-project",
+                display_name="test-agent",
+                location="global",
+            )
 
     def test_deploy_agent_runtime_operation_failure(self):
         """Verifies exception is raised when the deployment operation fails."""
@@ -796,7 +1118,10 @@ class TestDeployAgentRuntime:
                     click.ClickException, match=r"Deployment failed:.*failed internally"
                 ):
                     deploy_agent_runtime(
-                        cfg=cfg, project="test-project", location="us-east1"
+                        cfg=cfg,
+                        project="test-project",
+                        display_name="test-agent",
+                        location="us-east1",
                     )
 
                 # Assert get() was never called since deployment failed
@@ -1297,10 +1622,7 @@ class TestDeployImageFlag:
         mock_result = MagicMock(returncode=0, stdout="10.0.0.1")
 
         with (
-            patch(
-                "google.agents.cli.deploy.cmd_deploy.resolve_gcp_project",
-                return_value="resolved-proj",
-            ),
+            patch.dict(os.environ, {"GOOGLE_CLOUD_PROJECT": "resolved-proj"}),
             patch(
                 "google.agents.cli.deploy.cmd_deploy.run",
                 return_value=mock_result,
@@ -1331,8 +1653,8 @@ class TestDeployImageFlag:
         )
         with (
             patch(
-                "google.agents.cli.deploy.cmd_deploy.resolve_gcp_project",
-                return_value=None,
+                "google.agents.cli.auth._get_adc_project",
+                return_value="",
             ),
             patch(
                 "google.agents.cli.deploy.cmd_deploy.read_project_config",
@@ -2061,6 +2383,7 @@ class TestDeployPscInterfaceConfig:
                 deploy_agent_runtime(
                     cfg=cfg,
                     project="test-project",
+                    display_name="test-agent",
                     psc_interface_config=psc_config,
                 )
                 # Verify _create_config was called with psc_interface_config

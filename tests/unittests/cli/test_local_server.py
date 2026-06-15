@@ -91,8 +91,9 @@ class TestEnsureServer:
         mock_internal_helpers["alive"].return_value = True
         _write_pid(project_root, pid=777, port=19950)
 
-        port = ensure_server(project_root, "app")
+        port, started = ensure_server(project_root, "app")
         assert port == 19950
+        assert started is False
         mock_internal_helpers["start"].assert_not_called()
 
     def test_reuses_server_updates_activity(self, project_root, mock_internal_helpers):
@@ -110,8 +111,9 @@ class TestEnsureServer:
 
     def test_starts_new_when_no_pid_file(self, project_root, mock_internal_helpers):
         """When no PID file exists, ensure_server starts a new server."""
-        port = ensure_server(project_root, "app")
+        port, started = ensure_server(project_root, "app")
         assert port == 18080
+        assert started is True
         info = _read_pid(project_root)
         assert info is not None
         assert info["pid"] == 12345
@@ -149,8 +151,9 @@ class TestEnsureServer:
         mock_internal_helpers["alive"].return_value = True
         _write_pid(project_root, pid=777, port=19954)
 
-        port = ensure_server(project_root, "app", idle_timeout=60)
+        port, started = ensure_server(project_root, "app", idle_timeout=60)
         assert port == 19954
+        assert started is False
         info = _read_pid(project_root)
         assert info is not None
         assert info["pid"] == 777
@@ -184,8 +187,9 @@ class TestStartServerTraceToCloud:
         """Reusing a non-tracing server with trace_to_cloud=True should warn."""
         _write_pid(project_root, pid=777, port=19955, trace_to_cloud=False)
 
-        port = ensure_server(project_root, "app", trace_to_cloud=True)
+        port, started = ensure_server(project_root, "app", trace_to_cloud=True)
         assert port == 19955
+        assert started is False
         captured = capsys.readouterr()
         assert "without --trace-to-cloud" in captured.err
 

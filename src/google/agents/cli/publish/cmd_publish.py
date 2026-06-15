@@ -19,6 +19,7 @@ import json
 import os
 import subprocess
 import tomllib
+from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -28,9 +29,11 @@ from packaging import version
 from rich.console import Console
 from rich.table import Table
 
+from google.agents.cli._output import emit
+from google.agents.cli._project import resolve_gcp_project
 from google.agents.cli._runner import run_resolved
 from google.agents.cli._tools import ToolNotFoundError
-from google.agents.cli.auth import get_access_token, get_adc_credentials, get_id_token
+from google.agents.cli.auth import get_access_token, get_id_token
 from google.agents.cli.scaffold.utils.command import run_gcloud_command
 from google.agents.cli.scaffold.utils.gcp import (
     get_user_agent,
@@ -38,8 +41,10 @@ from google.agents.cli.scaffold.utils.gcp import (
 )
 from google.agents.cli.scaffold.utils.logging import display_welcome_banner
 
-console = Console(highlight=False)
-console_err = Console(stderr=True, highlight=False)
+# All human-facing output (progress, tables, prompts, errors) goes to stderr so
+# that stdout carries only machine-readable JSON from emit().
+# highlight=False disables Rich's auto-coloring of numbers/URLs/IDs in our output.
+console = Console(stderr=True, highlight=False)
 
 
 def _strip_callback(
@@ -141,19 +146,19 @@ def _run_sdk_upgrade() -> bool:
             console.print("  2. Re-run this command to register with Gemini Enterprise")
             return True
 
-        console_err.print(f"\n[red]❌ Failed to upgrade SDK:[/red]\n{result.stderr}")
+        console.print(f"\n[red]❌ Failed to upgrade SDK:[/red]\n{result.stderr}")
         console.print(f"\nYou can manually run:\n  {_SDK_UPGRADE_COMMAND}")
         return False
 
     except ToolNotFoundError:
         # run_resolved raises ToolNotFoundError if it cannot find the executable (e.g., 'uv')
-        console_err.print(
+        console.print(
             "\n[yellow]⚠️  'uv' command not found. Please run manually:[/yellow]"
         )
         console.print(f"  {_SDK_UPGRADE_COMMAND}")
         return False
     except subprocess.TimeoutExpired:
-        console_err.print("\n[red]❌ Upgrade timed out.[/red]")
+        console.print("\n[red]❌ Upgrade timed out.[/red]")
         return False
 
 
@@ -201,7 +206,7 @@ def check_and_upgrade_sdk_for_agent_runtime() -> bool:
 
     except Exception as e:
         # If we can't check the version, just continue
-        console_err.print(f"[dim]Warning: Could not check SDK version: {e}[/dim]")
+        console.print(f"[dim]Warning: Could not check SDK version: {e}[/dim]")
         return True
 
 
@@ -337,7 +342,7 @@ def fetch_agent_card_from_url(url: str) -> dict | None:
             # even if the URL points to an untrusted endpoint.
             parsed = urlparse(url)
             if parsed.scheme != "https":
-                console_err.print(
+                console.print(
                     f"⚠️  URL uses {parsed.scheme}:// — credentials may be exposed in transit. "
                     "Use https:// for production endpoints.",
                     style="yellow",
@@ -347,11 +352,11 @@ def fetch_agent_card_from_url(url: str) -> dict | None:
                 identity_token = get_id_token(audience)
                 headers["Authorization"] = f"Bearer {identity_token}"
             except Exception as auth_err:
-                console_err.print(
+                console.print(
                     f"⚠️  Could not obtain ID token: {auth_err}",
                     style="yellow",
                 )
-                console_err.print(
+                console.print(
                     "  Proceeding without authentication. "
                     "If the endpoint requires auth, the request will fail.",
                     style="yellow",
@@ -362,18 +367,18 @@ def fetch_agent_card_from_url(url: str) -> dict | None:
 
         return response.json()
     except requests.exceptions.HTTPError as e:
-        console_err.print(
+        console.print(
             f"⚠️  HTTP error fetching agent card from {url}: {e}",
             style="yellow",
         )
         if e.response is not None and e.response.status_code in (401, 403):
-            console_err.print(
+            console.print(
                 "  Authentication failed. Ensure you are logged in with 'gcloud auth application-default login'",
                 style="yellow",
             )
         return None
     except Exception as e:
-        console_err.print(
+        console.print(
             f"⚠️  Could not fetch agent card from {url}: {e}",
             style="yellow",
         )
@@ -495,7 +500,7 @@ def get_agent_runtime_metadata(agent_runtime_id: str) -> tuple[str | None, str |
 
         return display_name, description
     except Exception as e:
-        console_err.print(f"Warning: Could not fetch metadata from Agent Runtime: {e}")
+        console.print(f"Warning: Could not fetch metadata from Agent Runtime: {e}")
         return None, None
 
 
@@ -529,23 +534,10 @@ def prompt_for_agent_runtime_id(default_from_metadata: str | None) -> str:
         if parsed:
             return agent_runtime_id
         else:
-            console_err.print(
+            console.print(
                 "❌ Invalid format. Expected: projects/{project}/locations/{location}/reasoningEngines/{id}",
                 style="bold red",
             )
-
-
-def get_current_project_id() -> str | None:
-    """Get current GCP project ID from auth defaults.
-
-    Returns:
-        Project ID string, or None if not configured
-    """
-    try:
-        _, project_id = get_adc_credentials()
-        return project_id
-    except Exception:
-        return None
 
 
 def get_project_number(project_id: str) -> str | None:
@@ -570,7 +562,7 @@ def get_project_number(project_id: str) -> str | None:
             return project_id
         return None
     except FileNotFoundError:
-        console_err.print("Warning: gcloud command not found")
+        console.print("Warning: gcloud command not found")
         # Maybe it's already a project number, return as-is
         if project_id.isdigit():
             return project_id
@@ -626,13 +618,13 @@ def list_gemini_enterprise_apps(
             if hasattr(e, "response") and e.response is not None
             else "unknown"
         )
-        console_err.print(
+        console.print(
             f"⚠️  Could not list Gemini Enterprise apps: HTTP {error_code}",
             style="yellow",
         )
         return None
     except Exception as e:
-        console_err.print(
+        console.print(
             f"⚠️  Could not list Gemini Enterprise apps: {e}",
             style="yellow",
         )
@@ -658,13 +650,12 @@ def prompt_for_gemini_enterprise_components(
     console.print("[blue]" + "=" * 70 + "[/]")
 
     # Get current project ID from auth defaults
-    current_project_id = get_current_project_id()
+    current_project_id = resolve_gcp_project()
     project_id = None
     project_number = None
 
     if current_project_id:
         console.print(f"\n✓ Current project: {current_project_id}")
-        console.print("  (from your authentication defaults)")
         use_current = click.confirm(
             "\nUse this project for Gemini Enterprise?", default=True
         )
@@ -683,7 +674,7 @@ def prompt_for_gemini_enterprise_components(
     console.print(f"[dim]Looking up project number for '{project_id}'...[/]")
     project_number = get_project_number(project_id)
     if not project_number:
-        console_err.print(
+        console.print(
             f"⚠️  Could not find project number for '{project_id}'",
             style="yellow",
         )
@@ -736,11 +727,11 @@ def prompt_for_gemini_enterprise_components(
                 if 0 <= selection <= len(all_engines):
                     break
                 else:
-                    console_err.print(
+                    console.print(
                         f"Please enter a number between 0 and {len(all_engines)}"
                     )
             except (ValueError, click.exceptions.Abort):
-                console_err.print("Invalid input. Please enter a number.")
+                console.print("Invalid input. Please enter a number.")
                 raise
 
         # If user selected an existing app
@@ -831,6 +822,91 @@ def get_gemini_enterprise_console_url(
     )
 
 
+def _match_adk_agent(agent: dict, agent_runtime_id: str) -> bool:
+    """Whether ``agent`` is the ADK registration for ``agent_runtime_id``."""
+    adk_def = agent.get("adkAgentDefinition") or agent.get("adk_agent_definition") or {}
+    prov_re = (
+        adk_def.get("provisionedReasoningEngine")
+        or adk_def.get("provisioned_reasoning_engine")
+        or {}
+    )
+    re_name = prov_re.get("reasoningEngine") or prov_re.get("reasoning_engine") or ""
+    return re_name == agent_runtime_id
+
+
+def _match_a2a_agent(agent: dict, agent_card_url: str) -> bool:
+    """Whether ``agent`` is the A2A registration for ``agent_card_url``."""
+    a2a_def = agent.get("a2aAgentDefinition") or agent.get("a2a_agent_definition") or {}
+    raw_card = a2a_def.get("jsonAgentCard") or a2a_def.get("json_agent_card") or "{}"
+    try:
+        return json.loads(raw_card).get("url") == agent_card_url
+    except json.JSONDecodeError:
+        return False
+
+
+def _find_existing_agent(
+    *,
+    list_url: str,
+    headers: dict[str, str | bytes],
+    match: Callable[[dict], bool],
+) -> dict | None:
+    """Return the first registered agent satisfying ``match``, scanning all pages."""
+    params = {"pageSize": 100}
+    while True:
+        resp = requests.get(list_url, headers=headers, params=params, timeout=30)
+        resp.raise_for_status()
+        data = resp.json()
+        existing = next((a for a in data.get("agents", []) if match(a)), None)
+        if existing or not data.get("nextPageToken"):
+            return existing
+        params["pageToken"] = data["nextPageToken"]
+
+
+def _upsert_agent(
+    *,
+    list_url: str,
+    base_endpoint: str,
+    headers: dict[str, str | bytes],
+    payload: dict,
+    match: Callable[[dict], bool],
+) -> tuple[dict, str]:
+    """Create the registration, or PATCH the existing match.
+
+    The agents.create endpoint assigns a server-side ID and allows duplicates, so
+    we look up an existing registration first (scanning all pages) and update it in
+    place when found. The lookup runs before the write block so a list failure
+    fails closed (propagates) rather than falling through to create a duplicate.
+
+    Returns:
+        Tuple of (API response dict, action) where action is "created" or "updated".
+    """
+    existing_agent = _find_existing_agent(list_url=list_url, headers=headers, match=match)
+
+    try:
+        if existing_agent:
+            update_url = f"{base_endpoint}/v1alpha/{existing_agent['name']}"
+            console.print(f"  Updating existing agent: {existing_agent['name']}")
+            response = requests.patch(
+                update_url, headers=headers, json=payload, timeout=30
+            )
+            action = "updated"
+        else:
+            console.print("  No matching agent found; creating a new registration.")
+            response = requests.post(list_url, headers=headers, json=payload, timeout=30)
+            action = "created"
+        response.raise_for_status()
+    except requests.exceptions.HTTPError as err:
+        # Fold the API response body into the error so the ClickException raised by
+        # the caller surfaces it; the caller logs it once (avoids log-and-throw).
+        body = err.response.text if err.response is not None else ""
+        raise requests.exceptions.HTTPError(f"{err}\n   Response: {body}") from err
+
+    result = response.json()
+    console.print(f"\n✅ Successfully {action} agent registration!")
+    console.print(f"   Agent Name:\n   {result.get('name', 'N/A')}")
+    return result, action
+
+
 def register_a2a_agent(
     *,
     agent_card: dict,
@@ -840,8 +916,11 @@ def register_a2a_agent(
     description: str,
     project_id: str | None = None,
     authorization_id: str | None = None,
-) -> dict:
-    """Register an A2A agent to Gemini Enterprise.
+) -> tuple[dict, str]:
+    """Register an A2A agent to Gemini Enterprise, updating in place if it exists.
+
+    Looks up an existing registration for the same agent card URL and PATCHes it;
+    otherwise creates a new one.
 
     Args:
         agent_card: Agent card dictionary fetched from the agent
@@ -853,7 +932,7 @@ def register_a2a_agent(
         authorization_id: Optional OAuth authorization ID
 
     Returns:
-        API response as dictionary
+        Tuple of (API response dict, action) where action is "created" or "updated".
 
     Raises:
         requests.HTTPError: If the API request fails
@@ -904,80 +983,13 @@ def register_a2a_agent(
     console.print(f"  Gemini Enterprise App: {gemini_enterprise_app_id}")
     console.print(f"  Display Name: {display_name}")
 
-    try:
-        response = requests.post(url, headers=headers, json=payload, timeout=30)
-        response.raise_for_status()
-
-        result = response.json()
-        console.print("\n✅ Successfully registered A2A agent to Gemini Enterprise!")
-        console.print(f"   Agent Name:\n   {result.get('name', 'N/A')}")
-        return result
-
-    except requests.exceptions.HTTPError as http_err:
-        # Check if agent already exists and try to update
-        if response.status_code in (400, 409):
-            try:
-                error_data = response.json()
-                error_message = error_data.get("error", {}).get("message", "")
-
-                if (
-                    "already exists" in error_message.lower()
-                    or "duplicate" in error_message.lower()
-                ):
-                    console.print(
-                        "\n⚠️  [yellow]Agent already registered. Updating existing registration...[/]"
-                    )
-
-                    # List and find existing agent
-                    list_response = requests.get(url, headers=headers, timeout=30)
-                    list_response.raise_for_status()
-                    agents_list = list_response.json().get("agents", [])
-
-                    # Find matching agent (by URL in agent card)
-                    existing_agent = None
-                    for agent in agents_list:
-                        a2a_def = agent.get("a2aAgentDefinition", {})
-                        if a2a_def:
-                            try:
-                                card = json.loads(a2a_def.get("jsonAgentCard", "{}"))
-                                if card.get("url") == agent_card_url:
-                                    existing_agent = agent
-                                    break
-                            except json.JSONDecodeError:
-                                continue
-
-                    if existing_agent:
-                        agent_name = existing_agent.get("name")
-                        update_url = f"{base_endpoint}/v1alpha/{agent_name}"
-
-                        console.print(f"  Updating agent: {agent_name}")
-
-                        update_response = requests.patch(
-                            update_url, headers=headers, json=payload, timeout=30
-                        )
-                        update_response.raise_for_status()
-
-                        result = update_response.json()
-                        console.print("\n✅ Successfully updated A2A agent registration!")
-                        console.print(f"   Agent Name:\n   {result.get('name', 'N/A')}")
-                        return result
-            except (ValueError, KeyError) as e:
-                console_err.print(
-                    f"Warning: Could not parse error response from API: {e}"
-                )
-
-        console_err.print(
-            f"\n❌ [red]HTTP error occurred: {http_err}[/]",
-            style="bold red",
-        )
-        console_err.print(f"   Response: {response.text}")
-        raise
-    except requests.exceptions.RequestException as req_err:
-        console_err.print(
-            f"\n❌ [red]Request error occurred: {req_err}[/]",
-            style="bold red",
-        )
-        raise
+    return _upsert_agent(
+        list_url=url,
+        base_endpoint=base_endpoint,
+        headers=headers,
+        payload=payload,
+        match=lambda agent: _match_a2a_agent(agent, agent_card_url),
+    )
 
 
 def register_agent(
@@ -989,12 +1001,11 @@ def register_agent(
     tool_description: str,
     project_id: str | None = None,
     authorization_id: str | None = None,
-) -> dict:
-    """Register an agent engine to Gemini Enterprise.
+) -> tuple[dict, str]:
+    """Register an agent engine to Gemini Enterprise, updating in place if it exists.
 
-    This function attempts to create a new agent registration. If the agent is already
-    registered (same reasoning engine), it will automatically update the existing
-    registration instead.
+    Looks up an existing registration for the same reasoning engine and PATCHes it;
+    otherwise creates a new one.
 
     Args:
         agent_runtime_id: Agent engine resource name (e.g., projects/.../reasoningEngines/...)
@@ -1008,7 +1019,7 @@ def register_agent(
             (e.g., projects/{project_number}/locations/global/authorizations/{auth_id})
 
     Returns:
-        API response as dictionary
+        Tuple of (API response dict, action) where action is "created" or "updated".
 
     Raises:
         requests.HTTPError: If the API request fails
@@ -1071,102 +1082,22 @@ def register_agent(
     console.print(f"  Gemini Enterprise App: {gemini_enterprise_app_id}")
     console.print(f"  Display Name: {display_name}")
 
-    try:
-        # Try to create a new registration first
-        response = requests.post(url, headers=headers, json=payload, timeout=30)
-        response.raise_for_status()
-
-        result = response.json()
-        console.print("\n✅ Successfully registered agent to Gemini Enterprise!")
-        console.print(f"   Agent Name:\n   {result.get('name', 'N/A')}")
-        return result
-
-    except requests.exceptions.HTTPError as http_err:
-        # Check if the error is because the agent already exists
-        if response.status_code in (400, 409):
-            try:
-                error_data = response.json()
-                error_message = error_data.get("error", {}).get("message", "")
-
-                # Check if error indicates the agent already exists
-                if (
-                    "already exists" in error_message.lower()
-                    or "duplicate" in error_message.lower()
-                ):
-                    console.print(
-                        "\n⚠️  [yellow]Agent already registered. Updating existing registration...[/]"
-                    )
-
-                    # For update, we need to use the specific agent resource name
-                    # The agent name should be in the error or we can construct it
-                    # Format: {url}/{agent_id} but we need to find existing agent first
-
-                    # List existing agents to find the one for this reasoning engine
-                    list_response = requests.get(url, headers=headers, timeout=30)
-                    list_response.raise_for_status()
-                    agents_list = list_response.json().get("agents", [])
-
-                    # Find the agent that matches our reasoning engine
-                    existing_agent = None
-                    for agent in agents_list:
-                        prov_re = agent.get("adk_agent_definition", {}).get(
-                            "provisioned_reasoning_engine", {}
-                        )
-                        # Check both snake_case and camelCase as API response format may vary
-                        re_name = prov_re.get(
-                            "reasoning_engine", prov_re.get("reasoningEngine", "")
-                        )
-                        if re_name == agent_runtime_id:
-                            existing_agent = agent
-                            break
-
-                    if existing_agent:
-                        agent_name = existing_agent.get("name")
-                        update_url = f"{base_endpoint}/v1alpha/{agent_name}"
-
-                        console.print(f"  Updating agent: {agent_name}")
-
-                        # PATCH request to update
-                        update_response = requests.patch(
-                            update_url, headers=headers, json=payload, timeout=30
-                        )
-                        update_response.raise_for_status()
-
-                        result = update_response.json()
-                        console.print(
-                            "\n✅ Successfully updated agent registration in Gemini Enterprise!"
-                        )
-                        console.print(f"   Agent Name:\n   {result.get('name', 'N/A')}")
-                        return result
-                    else:
-                        console_err.print(
-                            "❌ [red]Could not find existing agent to update[/]",
-                            style="bold red",
-                        )
-                        raise
-            except (ValueError, KeyError) as e:
-                console_err.print(
-                    f"Warning: Could not parse error response from API: {e}"
-                )
-
-        # If not an "already exists" error, or update failed, raise the original error
-        console_err.print(
-            f"\n❌ [red]HTTP error occurred: {http_err}[/]",
-            style="bold red",
-        )
-        console_err.print(f"   Response: {response.text}")
-        raise
-    except requests.exceptions.RequestException as req_err:
-        console_err.print(
-            f"\n❌ [red]Request error occurred: {req_err}[/]",
-            style="bold red",
-        )
-        raise
+    return _upsert_agent(
+        list_url=url,
+        base_endpoint=base_endpoint,
+        headers=headers,
+        payload=payload,
+        match=lambda agent: _match_adk_agent(agent, agent_runtime_id),
+    )
 
 
-def _list_gemini_enterprise_apps(project_id: str | None) -> None:
-    """List Gemini Enterprise apps across all locations for the given project."""
-    resolved_project_id = project_id or get_current_project_id()
+def _list_gemini_enterprise_apps(project_id: str | None, interactive: bool) -> None:
+    """List Gemini Enterprise apps across all locations for the given project.
+
+    Renders a rich table in interactive mode; emits a JSON ``{"apps": [...]}``
+    line in non-interactive mode for LLM/CI consumers.
+    """
+    resolved_project_id = resolve_gcp_project(project_id)
     if not resolved_project_id:
         raise click.ClickException(
             "Could not determine GCP project.\n"
@@ -1180,9 +1111,10 @@ def _list_gemini_enterprise_apps(project_id: str | None) -> None:
             f"Could not resolve project number for '{resolved_project_id}'."
         )
 
-    console.print(
-        f"[dim]Searching for Gemini Enterprise apps in {resolved_project_id}...[/]"
-    )
+    if interactive:
+        console.print(
+            f"[dim]Searching for Gemini Enterprise apps in {resolved_project_id}...[/]"
+        )
 
     locations = ["global", "us", "eu"]
     all_engines: list[tuple[str, dict]] = []
@@ -1191,6 +1123,21 @@ def _list_gemini_enterprise_apps(project_id: str | None) -> None:
         if engines:
             for engine in engines:
                 all_engines.append((loc, engine))
+
+    if not interactive:
+        emit(
+            {
+                "apps": [
+                    {
+                        "display_name": engine.get("displayName"),
+                        "location": loc,
+                        "name": engine.get("name"),
+                    }
+                    for loc, engine in all_engines
+                ]
+            }
+        )
+        return
 
     if not all_engines:
         console.print(
@@ -1212,6 +1159,40 @@ def _list_gemini_enterprise_apps(project_id: str | None) -> None:
 
     console.print()
     console.print(table)
+
+
+def _finalize_registration(
+    *,
+    result: dict,
+    action: str,
+    registration_type: str,
+    gemini_enterprise_app_id: str,
+    project_id: str | None,
+    interactive: bool,
+) -> None:
+    """Show the console link and, in non-interactive mode, emit a JSON result."""
+    console_url = None
+    console_project_id = resolve_gcp_project(project_id)
+    if console_project_id:
+        console_url = get_gemini_enterprise_console_url(
+            gemini_enterprise_app_id, console_project_id
+        )
+        if console_url:
+            console.print(
+                f"\n🔗 View in Console:\n   [link={console_url}]{console_url}[/link]"
+            )
+
+    if not interactive:
+        emit(
+            {
+                "status": "ok",
+                "action": action,
+                "registration_type": registration_type,
+                "agent_name": result.get("name"),
+                "gemini_enterprise_app_id": gemini_enterprise_app_id,
+                "console_url": console_url,
+            }
+        )
 
 
 @click.command("gemini-enterprise")
@@ -1255,6 +1236,7 @@ def _list_gemini_enterprise_apps(project_id: str | None) -> None:
 )
 @click.option(
     "--project-id",
+    "--project",
     envvar="GOOGLE_CLOUD_PROJECT",
     callback=_strip_callback,
     help="GCP project ID (extracted from agent-runtime-id if not provided).",
@@ -1335,10 +1317,13 @@ def register_gemini_enterprise(
       agents-cli publish gemini-enterprise --list
     """
     if list_apps:
-        _list_gemini_enterprise_apps(project_id)
+        _list_gemini_enterprise_apps(project_id, interactive)
         return
 
-    display_welcome_banner(register_mode=True, quiet=not interactive)
+    # The banner is human decoration printed to stdout; in non-interactive mode
+    # stdout must stay pure JSON for machine consumers, so only show it interactively.
+    if interactive:
+        display_welcome_banner(register_mode=True)
 
     # Read metadata file once to determine agent type and deployment target
     metadata = None
@@ -1511,7 +1496,7 @@ def register_gemini_enterprise(
 
         # Register as A2A agent
         try:
-            register_a2a_agent(
+            result, action = register_a2a_agent(
                 agent_card=agent_card,
                 agent_card_url=agent_card_url,
                 gemini_enterprise_app_id=resolved_gemini_enterprise_app_id,
@@ -1520,18 +1505,14 @@ def register_gemini_enterprise(
                 project_id=project_id,
                 authorization_id=authorization_id,
             )
-
-            # Show console URL
-            # Need to get project ID for the console URL
-            console_project_id = project_id or get_current_project_id()
-            if console_project_id:
-                console_url = get_gemini_enterprise_console_url(
-                    resolved_gemini_enterprise_app_id, console_project_id
-                )
-                if console_url:
-                    console.print(
-                        f"\n🔗 View in Console:\n   [link={console_url}]{console_url}[/link]"
-                    )
+            _finalize_registration(
+                result=result,
+                action=action,
+                registration_type="a2a",
+                gemini_enterprise_app_id=resolved_gemini_enterprise_app_id,
+                project_id=project_id,
+                interactive=interactive,
+            )
         except Exception as e:
             raise click.ClickException(f"Error during A2A registration: {e}") from e
 
@@ -1607,7 +1588,7 @@ def register_gemini_enterprise(
 
         # Step 4: Register as ADK agent
         try:
-            register_agent(
+            result, action = register_agent(
                 agent_runtime_id=resolved_agent_runtime_id,
                 gemini_enterprise_app_id=resolved_gemini_enterprise_app_id,
                 display_name=resolved_display_name,
@@ -1616,16 +1597,13 @@ def register_gemini_enterprise(
                 project_id=project_id,
                 authorization_id=authorization_id,
             )
-
-            # Show console URL
-            console_project_id = project_id or get_current_project_id()
-            if console_project_id:
-                console_url = get_gemini_enterprise_console_url(
-                    resolved_gemini_enterprise_app_id, console_project_id
-                )
-                if console_url:
-                    console.print(
-                        f"\n🔗 View in Console:\n   [link={console_url}]{console_url}[/link]"
-                    )
+            _finalize_registration(
+                result=result,
+                action=action,
+                registration_type="adk",
+                gemini_enterprise_app_id=resolved_gemini_enterprise_app_id,
+                project_id=project_id,
+                interactive=interactive,
+            )
         except Exception as e:
             raise click.ClickException(f"Error during ADK registration: {e}") from e

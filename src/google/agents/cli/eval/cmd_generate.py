@@ -176,15 +176,7 @@ def cmd_generate(
                 "(continued conversation)."
             )
 
-    resolved_project = project or resolve_gcp_project()
-    if not resolved_project:
-        raise click.ClickException(
-            "Could not determine GCP project. Set one with:\n"
-            " * pass --project <PROJECT_ID>\n"
-            " * export GOOGLE_CLOUD_PROJECT=<PROJECT_ID>\n"
-            " * gcloud config set project <PROJECT_ID>"
-        )
-
+    resolved_project = resolve_gcp_project(project, required=True)
     resolved_region = region or resolve_gcp_region(cfg, fallback=_DEFAULT_GENERATE_REGION)
 
     output_path = _paths.resolve_output_path(
