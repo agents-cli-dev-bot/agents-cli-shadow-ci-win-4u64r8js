@@ -162,6 +162,7 @@ def _find_free_port(
 
 def _get_adk_command(project_root: Path) -> list[str]:
     import sys
+
     venv_dir = project_root / ".venv"
     if sys.platform == "win32":
         adk_bin = venv_dir / "Scripts" / "adk.exe"

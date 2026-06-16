@@ -110,17 +110,28 @@ def run_command(
     except Exception as e:
         console.print(f"[bold red]Error: {message}[/]")
         import sys
+
         cause = e.__cause__ or e.__context__
         if isinstance(cause, subprocess.CalledProcessError):
-            sys.__stdout__.write(f"\n--- FAILED COMMAND: {cause.cmd} ---\n")
-            sys.__stdout__.write(f"Exit code: {cause.returncode}\n")
-            if cause.stdout:
-                stdout_str = cause.stdout if isinstance(cause.stdout, str) else cause.stdout.decode(errors="replace")
-                sys.__stdout__.write(f"Stdout:\n{stdout_str}\n")
-            if cause.stderr:
-                stderr_str = cause.stderr if isinstance(cause.stderr, str) else cause.stderr.decode(errors="replace")
-                sys.__stdout__.write(f"Stderr:\n{stderr_str}\n")
-            sys.__stdout__.write("-----------------------------------\n")
+            out = sys.__stdout__
+            if out is not None:
+                out.write(f"\n--- FAILED COMMAND: {cause.cmd} ---\n")
+                out.write(f"Exit code: {cause.returncode}\n")
+                if cause.stdout:
+                    stdout_str = (
+                        cause.stdout
+                        if isinstance(cause.stdout, str)
+                        else cause.stdout.decode(errors="replace")
+                    )
+                    out.write(f"Stdout:\n{stdout_str}\n")
+                if cause.stderr:
+                    stderr_str = (
+                        cause.stderr
+                        if isinstance(cause.stderr, str)
+                        else cause.stderr.decode(errors="replace")
+                    )
+                    out.write(f"Stderr:\n{stderr_str}\n")
+                out.write("-----------------------------------\n")
         raise
 
 

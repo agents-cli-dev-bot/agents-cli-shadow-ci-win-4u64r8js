@@ -44,7 +44,6 @@ import json
 import os
 import random
 import shlex
-import shutil
 import subprocess
 import sys
 import time
@@ -320,7 +319,9 @@ def main():
     """Main execution function."""
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if not token:
-        print("GH_TOKEN or GITHUB_TOKEN not found in environment, trying to fetch from gh CLI...")
+        print(
+            "GH_TOKEN or GITHUB_TOKEN not found in environment, trying to fetch from gh CLI..."
+        )
         try:
             token_result = subprocess.run(
                 [GH_BIN, "auth", "token"],
@@ -364,10 +365,13 @@ def main():
 
         print("✅ Windows Shadow CI completed successfully!")
 
-    finally:
-        # 4. Cleanup (disabled for debugging)
-        # cleanup_shadow_repo(project_root, full_repo_path)
-        pass
+        # 4. Cleanup on success
+        cleanup_shadow_repo(project_root, full_repo_path)
+
+    except Exception as e:
+        print(f"Error during Shadow CI run: {e}")
+        # We do NOT cleanup here so the repo is preserved for debugging
+        raise e
 
 
 if __name__ == "__main__":
