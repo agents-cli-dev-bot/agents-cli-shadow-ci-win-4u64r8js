@@ -50,7 +50,7 @@ import sys
 import time
 from pathlib import Path
 
-GH_BIN = "ggh" if shutil.which("ggh") else "gh"
+GH_BIN = "gh"
 
 
 def get_github_user():
