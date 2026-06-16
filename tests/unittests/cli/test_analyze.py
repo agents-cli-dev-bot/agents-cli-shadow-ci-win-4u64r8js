@@ -104,8 +104,10 @@ class TestAnalyzeCommand:
         )
 
         assert result.exit_code == 0
-        expected_path = str(Path("artifacts/analysis_"))
-        assert f"Detailed analysis results saved to {expected_path}" in result.output
+        expected_path = "artifacts/analysis_"
+        # Normalize slashes for path-agnostic check on Windows
+        output_normalized = result.output.replace("\\", "/")
+        assert f"Detailed analysis results saved to {expected_path}" in output_normalized
         assert "Analyzed clusters for metric: test_metric" in result.output
         assert "TaskFailure" in result.output
         assert "Hallucination" in result.output

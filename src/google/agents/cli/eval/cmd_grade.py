@@ -18,14 +18,10 @@ import glob
 import os
 
 import click
-import vertexai
 from rich.console import Console
-from vertexai._genai.types.common import (
-    EvaluationDataset,
-)
 
 import google.agents.cli._project as _project
-from google.agents.cli.eval import _paths
+from google.agents.cli.eval import _paths, _vertex_loader
 from google.agents.cli.eval.eval_utils import (
     prepare_eval_metrics,
     print_results_table,
@@ -34,6 +30,7 @@ from google.agents.cli.eval.eval_utils import (
 )
 
 _DEFAULT_EVAL_CONFIG_PATH = os.path.join("tests", "eval", "eval_config.yaml")
+_DEFAULT_METRICS = ["final_response_quality"]
 
 
 def _load_traces_eval_cases(traces_path: str) -> tuple[list, int]:
@@ -50,7 +47,9 @@ def _load_traces_eval_cases(traces_path: str) -> tuple[list, int]:
     for filepath in json_files:
         try:
             with open(filepath, encoding="utf-8") as f:
-                dataset_part = EvaluationDataset.model_validate_json(f.read())
+                dataset_part = _vertex_loader.EvaluationDataset.model_validate_json(
+                    f.read()
+                )
                 if dataset_part.eval_cases:
                     all_eval_cases.extend(dataset_part.eval_cases)
         except Exception as e:
@@ -143,6 +142,7 @@ def cmd_grade(
         config_path=config_path,
         metrics_str=metrics_str,
         default_config_path=default_config_path,
+        default_metrics=_DEFAULT_METRICS,
         console=console,
     )
 
@@ -170,7 +170,7 @@ def cmd_grade(
         f"Running evaluation for metrics: [cyan]{', '.join(metric_names)}[/cyan]..."
     )
 
-    merged_dataset = EvaluationDataset(eval_cases=all_eval_cases)
+    merged_dataset = _vertex_loader.EvaluationDataset(eval_cases=all_eval_cases)
 
     needs_gcp = len(metrics) > local_custom_count
 
@@ -178,9 +178,11 @@ def cmd_grade(
         if needs_gcp:
             resolved_project = _project.resolve_gcp_project(project, required=True)
             resolved_region = resolve_eval_region(region)
-            client = vertexai.Client(project=resolved_project, location=resolved_region)
+            client = _vertex_loader.Client(
+                project=resolved_project, location=resolved_region
+            )
         else:
-            client = vertexai.Client(project=None, location=None)
+            client = _vertex_loader.Client(project=None, location=None)
         result = client.evals.evaluate(dataset=merged_dataset, metrics=metrics)
 
         _print_results_table(result, console)

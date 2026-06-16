@@ -16,7 +16,6 @@
 
 import json
 import os
-from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -172,5 +171,7 @@ class TestInfoCommand:
         result = runner.invoke(main, ["info"])
         assert result.exit_code == 0
         assert "Project root:" in result.output
-        expected_path = str(Path("/mock_root").resolve())
-        assert expected_path in result.output
+        # On Windows, /mock_root becomes C:\mock_root
+        # Normalize both to be safe
+        output_normalized = result.output.replace("\\", "/")
+        assert "/mock_root" in output_normalized

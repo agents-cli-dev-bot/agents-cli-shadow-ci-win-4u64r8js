@@ -32,6 +32,7 @@ import time
 from datetime import datetime
 
 import backoff
+import click
 import pytest
 from rich.console import Console
 
@@ -47,7 +48,7 @@ _SESSION_RE = re.compile(r"Session:\s+(\S+)")
 _AGENT_DIRECTORY = "my_agent"
 
 
-@backoff.on_exception(backoff.expo, subprocess.CalledProcessError, max_tries=5, factor=6)
+@backoff.on_exception(backoff.expo, click.ClickException, max_tries=5, factor=6)
 def start_local_server(cwd: pathlib.Path) -> None:
     """Start the local background server by sending a warmup query.
 

@@ -1674,7 +1674,7 @@ def process_template(
                     if remote_uv_lock.exists():
                         shutil.copy2(remote_uv_lock, final_destination / "uv.lock")
                         logging.debug("Used uv.lock from remote template")
-                elif deployment_target and deployment_target != "none":
+                elif deployment_target:
                     # For local templates, use the existing logic
                     lock_path = (
                         pathlib.Path(__file__).parent.parent

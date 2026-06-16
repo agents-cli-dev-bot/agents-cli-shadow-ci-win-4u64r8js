@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import os
 import sys
 from unittest.mock import patch
 
@@ -50,6 +51,49 @@ import google.agents.cli.publish.cmd_publish  # noqa: F401
 import google.agents.cli.run.cmd_run  # noqa: F401
 import google.agents.cli.setup.cmd_setup  # noqa: F401
 import google.agents.cli.setup.cmd_update  # noqa: F401
+
+
+@pytest.fixture(autouse=True)
+def configure_pyfakefs(request):
+    """Configure pyfakefs to allow access to site-packages.
+
+    Why this is needed:
+    When a unit test uses pyfakefs (via the 'fs' fixture), all filesystem access
+    is intercepted and redirected to an in-memory fake filesystem. However, our
+    CLI uses lazy imports extensively (importing packages only when a command is
+    run).
+
+    If a test triggers a lazy import of a module that has not been cached in
+    sys.modules yet (e.g. rich, yaml, click), Python's import system will attempt
+    to read the source files from the virtual environment's site-packages on disk.
+    If pyfakefs is active and site-packages is not mapped, these imports will
+    fail with ModuleNotFoundError because the fake filesystem is empty.
+
+    This fixture dynamically maps the site-packages directories (and the virtual
+    environment directories) into the fake filesystem as read-only, ensuring
+    lazy imports continue to work seamlessly during fake-fs tests.
+    """
+    if "fs" in request.fixturenames:
+        fs = request.getfixturevalue("fs")
+        # Allow access to all site-packages found in sys.path
+        # This is more robust than site.getsitepackages()
+        for path in sys.path:
+            if "site-packages" in path and os.path.exists(path):
+                fs.add_real_directory(path, read_only=True)
+
+        # Also allow access to the .venv directory if we're in one
+        import site
+
+        search_paths = site.getsitepackages()
+        if site.getusersitepackages():
+            search_paths.append(site.getusersitepackages())
+
+        for path in search_paths:
+            if os.path.exists(path):
+                try:
+                    fs.add_real_directory(path, read_only=True)
+                except Exception:
+                    pass
 
 
 @pytest.fixture(autouse=True)
@@ -100,6 +144,27 @@ def mock_preflight_checks():
 
 
 @pytest.fixture(autouse=True)
+def block_network():
+    """Global fixture to block all network calls during unit tests.
+
+    Allows localhost (127.0.0.1) for tests that use local servers.
+    Any attempt to connect elsewhere will raise a RuntimeError.
+    """
+
+    def guarded_connect(address):
+        host = address[0]
+        if host not in ("localhost", "127.0.0.1", "::1"):
+            raise RuntimeError(
+                f"Real network call to {host} blocked in unit tests. "
+                "Please mock the network interaction."
+            )
+        return None
+
+    with patch("socket.socket.connect", side_effect=guarded_connect):
+        yield
+
+
+@pytest.fixture(autouse=True)
 def setup_env(monkeypatch):
     """Ensure a consistent, platform-independent environment for tests.
 
@@ -107,11 +172,15 @@ def setup_env(monkeypatch):
     each test, ensuring they are automatically reverted afterward.
 
     Why these variables are set:
+    - GOOGLE_CLOUD_PROJECT="test-project": Mask real GCP project to avoid accidental real cloud calls.
+    - GOOGLE_CLOUD_LOCATION="us-central1": Mask real GCP location.
     - TERM="dumb" / NO_COLOR="1": Disable Rich colored and styled console output.
       Colored output contains ANSI escape codes (e.g., \x1b[31m) which vary by
       platform and make output text assertions (e.g., checking if an error message
       is printed) highly brittle and prone to cross-platform failures.
     """
+    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "test-project")
+    monkeypatch.setenv("GOOGLE_CLOUD_LOCATION", "us-central1")
     monkeypatch.setenv("TERM", "dumb")
     monkeypatch.setenv("NO_COLOR", "1")
 

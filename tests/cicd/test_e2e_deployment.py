@@ -185,6 +185,7 @@ def run_command(
             check=check,
             cwd=cwd,
             capture=capture_output,
+            max_tries=1,  # Retries are handled by the @backoff decorator here
         )
     except Exception as e:
         logger.error(f"Command failed: {e}")

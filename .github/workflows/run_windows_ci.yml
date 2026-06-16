@@ -26,6 +26,7 @@ concurrency:
 
 permissions:
   contents: 'read'
+  id-token: 'write'
 
 jobs:
   test-windows:
@@ -46,9 +47,28 @@ jobs:
       - name: 'Install uv'
         uses: 'astral-sh/setup-uv@v5'
 
+      - name: 'Authenticate to GCP'
+        id: 'auth'
+        uses: 'google-github-actions/auth@v2'
+        with:
+          workload_identity_provider: ${{ secrets.WIF_PROVIDER || 'projects/28998535332/locations/global/workloadIdentityPools/agent-platform/providers/ghes-depot' }}
+          service_account: ${{ secrets.WIF_SERVICE_ACCOUNT || 'wif-agents-cli-ci@agents-cli-test-cicd-u75kiv.iam.gserviceaccount.com' }}
+          token_format: 'access_token'
+
+      - name: 'Set up Cloud SDK'
+        uses: 'google-github-actions/setup-gcloud@v2'
+
       - name: 'Run Windows Shadow CI'
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
           SHADOW_CI_USER: 'agents-cli-dev-bot'
         run: |
           uv run python tools/ci/run_windows_shadow_ci.py
+
+      - name: 'Upload Shadow CI Artifacts on Failure'
+        if: 'failure()'
+        uses: 'actions/upload-artifact@v4'
+        with:
+          name: 'windows-shadow-ci-artifacts'
+          path: 'target/shadow-win-artifacts/'
+          if-no-files-found: 'warn'

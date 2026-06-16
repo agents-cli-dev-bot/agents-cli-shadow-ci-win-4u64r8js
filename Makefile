@@ -54,3 +54,6 @@ simulate:
 		--gcs-source-staging-dir gs://$(PROJECT_ID)-logs-data/source \
 		--async
 	@echo "Artifacts will be at: https://console.cloud.google.com/storage/browser/$(PROJECT_ID)-logs-data/simulator/$(SCENARIO)/"
+
+test-windows:
+	uv run python tools/ci/run_windows_shadow_ci.py

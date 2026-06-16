@@ -281,6 +281,7 @@ make generate-lock           # Regenerate uv.lock files for templates
 make install                 # Install all dev dependencies (frozen)
 make clean                   # Remove target/ build artifacts
 make simulate                # Run agent simulator on Cloud Build (default: support_bot)
+make test-windows            # Trigger Shadow CI run for Windows compatibility
 ```
 
 #### Windows Testing (Shadow CI)

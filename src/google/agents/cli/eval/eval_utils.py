@@ -155,22 +155,32 @@ def prepare_eval_metrics(
                 f"[bold yellow]Warning:[/bold yellow] Custom metric [cyan]{', '.join(sorted(overlapping))}[/cyan] shares name with a built-in evaluation metric. The custom definition will override the built-in metric."
             )
 
-    requested_metrics = []
+    # Combine metrics from both CLI and config file
+    cli_metrics = []
     if metrics_str:
-        requested_metrics = [m.strip() for m in metrics_str.split(",") if m.strip()]
-    elif metrics_to_run_list:
-        requested_metrics = metrics_to_run_list
-    elif default_metrics is not None:
-        requested_metrics = default_metrics
-    else:
-        raise click.ClickException(
-            "No metrics specified via --metrics, and 'metrics_to_run' is empty or missing from the configuration file."
-        )
+        cli_metrics = [m.strip() for m in metrics_str.split(",") if m.strip()]
+
+    # Use a list but maintain order (CLI metrics first, then config metrics)
+    combined_metrics = []
+    seen = set()
+
+    for m in cli_metrics + metrics_to_run_list:
+        if m not in seen:
+            combined_metrics.append(m)
+            seen.add(m)
+
+    if not combined_metrics:
+        if default_metrics is not None:
+            combined_metrics = default_metrics
+        else:
+            raise click.ClickException(
+                "No metrics specified via --metrics, and 'metrics_to_run' is empty or missing from the configuration file."
+            )
 
     metrics = []
     local_custom_count = 0
     remote_custom_count = 0
-    for m_name in requested_metrics:
+    for m_name in combined_metrics:
         if m_name in custom_metrics_pool:
             m_dict = dict(custom_metrics_pool[m_name])
             try:

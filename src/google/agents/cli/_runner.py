@@ -14,11 +14,14 @@
 
 """Subprocess helpers for agents CLI."""
 
+import io
 import os
 import shlex
 import subprocess
+import sys
 from pathlib import Path
 
+import backoff
 import click
 
 from google.agents.cli import _tools
@@ -36,6 +39,7 @@ def run(
     input_data: bytes | None = None,
     timeout: int | None = None,
     resolve_executable: bool = True,
+    max_tries: int = 1,
 ) -> subprocess.CompletedProcess:
     """Run a subprocess, streaming output by default.
 
@@ -54,46 +58,114 @@ def run(
         timeout: Timeout in seconds for the subprocess.
         resolve_executable: If True, resolve the executable path using require_tool.
             Defaults to True.
+        max_tries: Maximum number of attempts (using exponential backoff).
+            Defaults to 1 (no retries).
 
 
     Returns:
         CompletedProcess instance.
     """
-    cmd_str = shlex.join(args)
+    # Mask sensitive information in the displayed command
+    redacted_cmd_list = list(args)
+    for i, arg in enumerate(args):
+        if arg == "--github-pat" and i + 1 < len(args):
+            redacted_cmd_list[i + 1] = "[REDACTED]"
+        elif any(
+            secret in arg
+            for secret in ["GITHUB_PAT", "GH_TOKEN", "GITHUB_TOKEN", "GITHUB_APP_KEY"]
+        ):
+            redacted_cmd_list[i] = "[REDACTED]"
 
-    if print_cmd:
-        click.secho(f"  ▸ {cmd_str}", fg="cyan", dim=True)
+    cmd_str = shlex.join(redacted_cmd_list)
 
-    run_env = None
-    if env is not None:
-        run_env = {**os.environ, **env}
+    @backoff.on_exception(
+        backoff.expo,
+        subprocess.CalledProcessError,
+        max_tries=max_tries,
+        logger=None,  # click doesn't use standard logging by default
+    )
+    def _run_with_backoff() -> subprocess.CompletedProcess:
+        if print_cmd:
+            click.secho(f"  ▸ {cmd_str}", fg="cyan", dim=True)
 
-    if capture:
-        result = run_resolved(
-            args,
-            resolve_executable=resolve_executable,
-            capture_output=True,
-            text=input_data is None,
-            cwd=cwd,
-            input=input_data,
-            env=run_env,
-            timeout=timeout,
-        )
-    else:
-        result = run_resolved(
-            args,
-            resolve_executable=resolve_executable,
-            cwd=cwd,
-            input=input_data,
-            env=run_env,
-            timeout=timeout,
-        )
+        run_env = None
+        if env is not None:
+            run_env = {**os.environ, **env}
 
-    if check and result.returncode != 0:
+        if capture:
+            result = run_resolved(
+                args,
+                resolve_executable=resolve_executable,
+                capture_output=True,
+                text=input_data is None,
+                cwd=str(cwd) if cwd else None,
+                input=input_data,
+                env=run_env,
+                timeout=timeout,
+            )
+        else:
+            # Under click.testing.CliRunner, sys.stdout is a StringIO-like object
+            # that doesn't have a fileno(). Subprocess on Windows requires a fileno.
+            # We check carefully to avoid issues with mocks or unusual environments.
+            use_fallback = True
+            if hasattr(sys.stdout, "fileno") and callable(sys.stdout.fileno):
+                try:
+                    sys.stdout.fileno()
+                    use_fallback = False
+                except (io.UnsupportedOperation, AttributeError, OSError):
+                    pass
+
+            if not use_fallback:
+                result = run_resolved(
+                    args,
+                    resolve_executable=resolve_executable,
+                    stdout=sys.stdout,
+                    stderr=sys.stderr,
+                    cwd=str(cwd) if cwd else None,
+                    input=input_data,
+                    env=run_env,
+                    timeout=timeout,
+                )
+            else:
+                # Fallback to capture and manual emit for tests or environments without fileno
+                result = run_resolved(
+                    args,
+                    resolve_executable=resolve_executable,
+                    capture_output=True,
+                    text=input_data is None,
+                    cwd=str(cwd) if cwd else None,
+                    input=input_data,
+                    env=run_env,
+                    timeout=timeout,
+                )
+                # Ensure result.stdout/stderr are strings or bytes before writing
+                # This handles MagicMock returned by patched subprocess.run in tests
+                if result.stdout:
+                    if isinstance(result.stdout, str):
+                        sys.stdout.write(result.stdout)
+                    elif isinstance(result.stdout, bytes):
+                        sys.stdout.write(result.stdout.decode(errors="replace"))
+                if result.stderr:
+                    if isinstance(result.stderr, str):
+                        sys.stderr.write(result.stderr)
+                    elif isinstance(result.stderr, bytes):
+                        sys.stderr.write(result.stderr.decode(errors="replace"))
+
+        if check and result.returncode != 0:
+            # subprocess.run doesn't raise CalledProcessError unless check=True,
+            # but we want to control the exception type and message.
+            # We raise it here so backoff can catch it.
+            raise subprocess.CalledProcessError(
+                result.returncode, args, result.stdout, result.stderr
+            )
+
+        return result
+
+    try:
+        return _run_with_backoff()
+    except subprocess.CalledProcessError as e:
         error_msg = check_err_msg or f"Command failed: {cmd_str}"
-        raise click.ClickException(f"{error_msg} (exit code {result.returncode})")
-
-    return result
+        raise click.ClickException(f"{error_msg} (exit code {e.returncode})") from e
 
 
 def run_resolved(

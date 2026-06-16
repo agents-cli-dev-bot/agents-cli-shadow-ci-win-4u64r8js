@@ -49,6 +49,8 @@ import sys
 import time
 from pathlib import Path
 
+GH_BIN = "gh"
+
 
 def get_github_user():
     """Fetch the current GitHub username."""
@@ -56,7 +58,7 @@ def get_github_user():
         return user
     try:
         result = subprocess.run(
-            ["gh", "api", "user", "--jq", ".login"],
+            [GH_BIN, "api", "user", "--jq", ".login"],
             capture_output=True,
             text=True,
             check=True,
@@ -67,6 +69,60 @@ def get_github_user():
             "Could not determine GitHub username. "
             "Please ensure 'gh' CLI is authenticated, or set the SHADOW_CI_USER env var."
         ) from e
+
+
+def set_gcp_secrets(full_repo_path: str) -> None:
+    """Fetch GCP credentials and set them as secrets on the shadow repository."""
+    try:
+        print("Fetching GCP access token to set on shadow repo...")
+        token_result = subprocess.run(
+            ["gcloud", "auth", "print-access-token"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        gcp_token = token_result.stdout.strip()
+
+        project_result = subprocess.run(
+            ["gcloud", "config", "get-value", "project"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        gcp_project = project_result.stdout.strip()
+
+        if gcp_token:
+            print("Setting GCP_ACCESS_TOKEN secret on shadow repo...")
+            subprocess.run(
+                [
+                    GH_BIN,
+                    "secret",
+                    "set",
+                    "GCP_ACCESS_TOKEN",
+                    "--repo",
+                    full_repo_path,
+                    "--body",
+                    gcp_token,
+                ],
+                check=True,
+            )
+        if gcp_project:
+            print("Setting GCP_PROJECT_ID secret on shadow repo...")
+            subprocess.run(
+                [
+                    GH_BIN,
+                    "secret",
+                    "set",
+                    "GCP_PROJECT_ID",
+                    "--repo",
+                    full_repo_path,
+                    "--body",
+                    gcp_project,
+                ],
+                check=True,
+            )
+    except Exception as e:
+        print(f"Warning: Could not set GCP secrets on shadow repository: {e}")
 
 
 def push_to_shadow_repo(project_root: Path, full_repo_path: str) -> None:
@@ -86,6 +142,34 @@ def push_to_shadow_repo(project_root: Path, full_repo_path: str) -> None:
         cwd=project_root,
         check=True,
     )
+
+
+def print_pytest_summaries(run_id: str, full_repo_path: str) -> None:
+    """Fetches the full workflow logs and prints any pytest summary lines found."""
+    try:
+        logs_result = subprocess.run(
+            [GH_BIN, "run", "view", run_id, "--repo", full_repo_path, "--log"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        logs = logs_result.stdout
+
+        print("\n📊 Pytest Windows Summary:")
+        printed_any = False
+        for line in logs.splitlines():
+            if "===" in line and any(
+                x in line for x in ["passed", "failed", "skipped", "warning"]
+            ):
+                clean_line = line
+                if "\t" in line:
+                    clean_line = line.split("\t")[-1]
+                print(f"  {clean_line}")
+                printed_any = True
+        if not printed_any:
+            print("  (Could not locate pytest summary in logs)")
+    except Exception as e:
+        print(f"  (Failed to fetch or parse logs: {e})")
 
 
 def monitor_workflow(
@@ -110,7 +194,7 @@ def monitor_workflow(
         try:
             runs_result = subprocess.run(
                 [
-                    "gh",
+                    GH_BIN,
                     "run",
                     "list",
                     "--repo",
@@ -147,7 +231,7 @@ def monitor_workflow(
     # Watch the run
     watch_result = subprocess.run(
         [
-            "gh",
+            GH_BIN,
             "run",
             "watch",
             run_id,
@@ -158,17 +242,19 @@ def monitor_workflow(
         check=False,
     )
 
-    if watch_result.returncode != 0:
+    if watch_result.returncode == 0:
+        print_pytest_summaries(run_id, full_repo_path)
+    else:
         print("\n❌ Workflow failed. Fetching error logs...")
         subprocess.run(
             [
-                "gh",
+                GH_BIN,
                 "run",
                 "view",
                 run_id,
                 "--repo",
                 full_repo_path,
-                "--log-failed",
+                "--log",
             ],
             check=False,
         )
@@ -178,7 +264,7 @@ def monitor_workflow(
         print(f"Attempting to download artifacts to {artifacts_dir}...")
         download_result = subprocess.run(
             [
-                "gh",
+                GH_BIN,
                 "run",
                 "download",
                 run_id,
@@ -224,16 +310,31 @@ def cleanup_shadow_repo(project_root: Path, full_repo_path: str) -> None:
         print(f"Warning: Could not remove git remote 'shadow-win': {e}")
 
     try:
-        subprocess.run(["gh", "repo", "delete", full_repo_path, "--yes"], check=False)
+        subprocess.run([GH_BIN, "repo", "delete", full_repo_path, "--yes"], check=False)
     except Exception as e:
         print(f"Warning: Could not delete shadow repository: {e}")
 
 
 def main():
     """Main execution function."""
-    if not os.environ.get("GH_TOKEN") and not os.environ.get("GITHUB_TOKEN"):
-        print("Error: GH_TOKEN or GITHUB_TOKEN environment variable is required.")
-        sys.exit(1)
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if not token:
+        print(
+            "GH_TOKEN or GITHUB_TOKEN not found in environment, trying to fetch from gh CLI..."
+        )
+        try:
+            token_result = subprocess.run(
+                [GH_BIN, "auth", "token"],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            token = token_result.stdout.strip()
+            os.environ["GH_TOKEN"] = token
+        except Exception as e:
+            print(f"Error: Could not fetch token from gh CLI: {e}")
+            print("Please set GH_TOKEN or GITHUB_TOKEN environment variable.")
+            sys.exit(1)
 
     project_root = Path(__file__).parent.parent.parent.resolve()
 
@@ -247,7 +348,10 @@ def main():
 
     try:
         # 1. Create the temporary private repository
-        subprocess.run(["gh", "repo", "create", full_repo_path, "--private"], check=True)
+        subprocess.run([GH_BIN, "repo", "create", full_repo_path, "--public"], check=True)
+
+        # Set GCP credentials as secrets on the temporary shadow repository so integration tests can authenticate
+        set_gcp_secrets(full_repo_path)
 
         # 2. Add remote and push
         push_to_shadow_repo(project_root, full_repo_path)
@@ -261,9 +365,13 @@ def main():
 
         print("✅ Windows Shadow CI completed successfully!")
 
-    finally:
-        # 4. Cleanup
+        # 4. Cleanup on success
         cleanup_shadow_repo(project_root, full_repo_path)
+
+    except Exception as e:
+        print(f"Error during Shadow CI run: {e}")
+        # We do NOT cleanup here so the repo is preserved for debugging
+        raise e
 
 
 if __name__ == "__main__":

@@ -52,7 +52,8 @@ vertexai.init(project=project_id, location=LOCATION)
 {% if cookiecutter.datastore_type == "agent_platform_search" %}
 data_store_region = os.getenv("DATA_STORE_REGION", "global")
 data_store_id = os.getenv(
-    "DATA_STORE_ID", "{{cookiecutter.project_name}}-collection_documents"
+    "DATA_STORE_ID",
+    "{{cookiecutter.project_name}}-collection_documents",
 )
 data_store_path = (
     f"projects/{project_id}/locations/{data_store_region}"

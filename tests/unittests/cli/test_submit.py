@@ -45,6 +45,8 @@ def stub_gcp_project(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def mock_fs_setup(fs):
+    main.commands.clear()
+
     fs.create_file(
         "/mock_project/pyproject.toml",
         contents='[tool.agents-cli]\nagent_directory = "app"\n',
