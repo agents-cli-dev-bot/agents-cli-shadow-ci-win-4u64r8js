@@ -28,6 +28,8 @@ _CMD_PREFIX = ["python", "-m", "google.agents.cli.main"]
 
 def inject_sitecustomize(cwd: pathlib.Path | None) -> None:
     """Injects sitecustomize.py into the .venv of the given directory if it exists."""
+    import sys
+    print(f"[DEBUG] inject_sitecustomize called with cwd: {cwd}", file=sys.stderr, flush=True)
     if not cwd:
         return
     import shutil
@@ -35,6 +37,7 @@ def inject_sitecustomize(cwd: pathlib.Path | None) -> None:
 
     # Check if .venv exists in the cwd
     venv_dir = cwd / ".venv"
+    print(f"[DEBUG] Checking if .venv exists at {venv_dir}: {venv_dir.exists()}", file=sys.stderr, flush=True)
     if not venv_dir.exists() or not venv_dir.is_dir():
         return
 
@@ -42,16 +45,20 @@ def inject_sitecustomize(cwd: pathlib.Path | None) -> None:
     site_packages_dirs = []
     # Windows style
     windows_sp = venv_dir / "Lib" / "site-packages"
+    print(f"[DEBUG] Checking Windows site-packages at {windows_sp}: {windows_sp.exists()}", file=sys.stderr, flush=True)
     if windows_sp.exists() and windows_sp.is_dir():
         site_packages_dirs.append(windows_sp)
     # Unix style
     unix_lib = venv_dir / "lib"
+    print(f"[DEBUG] Checking Unix lib at {unix_lib}: {unix_lib.exists()}", file=sys.stderr, flush=True)
     if unix_lib.exists() and unix_lib.is_dir():
         for py_dir in unix_lib.glob("python3.*"):
             unix_sp = py_dir / "site-packages"
+            print(f"[DEBUG] Checking Unix site-packages at {unix_sp}: {unix_sp.exists()}", file=sys.stderr, flush=True)
             if unix_sp.exists() and unix_sp.is_dir():
                 site_packages_dirs.append(unix_sp)
 
+    print(f"[DEBUG] Found site-packages dirs: {site_packages_dirs}", file=sys.stderr, flush=True)
     if not site_packages_dirs:
         return
 
@@ -62,6 +69,7 @@ def inject_sitecustomize(cwd: pathlib.Path | None) -> None:
         / "ci"
         / "sitecustomize.py"
     )
+    print(f"[DEBUG] Source sitecustomize.py path: {source_path} (exists: {source_path.exists()})", file=sys.stderr, flush=True)
     if not source_path.exists():
         return
 
@@ -69,8 +77,9 @@ def inject_sitecustomize(cwd: pathlib.Path | None) -> None:
         target_path = sp_dir / "sitecustomize.py"
         try:
             shutil.copy2(source_path, target_path)
-        except Exception:
-            pass
+            print(f"[DEBUG] Successfully copied sitecustomize.py to {target_path}", file=sys.stderr, flush=True)
+        except Exception as e:
+            print(f"[DEBUG] Failed to copy sitecustomize.py to {target_path}: {e}", file=sys.stderr, flush=True)
 
 
 def run_command(
